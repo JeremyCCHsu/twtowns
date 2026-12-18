@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>臺灣 368 足跡地圖</title>
+  <meta name="description" content="把去過的鄉鎮市區塗上顏色。圖資來源為內政部國土測繪中心。">
+  <meta name="theme-color" content="#cfe0e6">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path d='M20 2c3 2 4 5 3 9-1 5-3 11-7 18-1 1-2 1-2-1-1-3-5-6-5-11C9 11 14 3 20 2z' fill='%23d9513c'/></svg>">
+  <link rel="stylesheet" href="vendor/maplibre-gl/maplibre-gl.css">
+  <link rel="stylesheet" href="css/style.css">
+  <script src="vendor/topojson-client/topojson-client.min.js" defer></script>
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <main id="map" aria-label="臺灣地圖"></main>
+  <div id="tooltip" hidden></div>
+
+  <div class="finder">
+    <div class="search" role="search">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4.5 4.5"/></svg>
+      <input id="search" type="search" placeholder="搜尋鄉鎮市區或縣市" autocomplete="off" spellcheck="false"
+             enterkeyhint="search" role="combobox" aria-label="搜尋鄉鎮市區或縣市"
+             aria-expanded="false" aria-controls="results" aria-autocomplete="list">
+    </div>
+    <ul id="results" role="listbox" aria-label="搜尋結果" hidden></ul>
+    <fieldset class="segmented">
+      <legend class="sr-only">行政等級</legend>
+      <label><input type="radio" name="level" value="county"><span>縣市</span></label>
+      <label><input type="radio" name="level" value="town"><span>鄉鎮市區</span></label>
+    </fieldset>
+  </div>
+
+  <section id="card" aria-live="polite" hidden>
+    <div>
+      <h2 id="card-name"></h2>
+      <p id="card-detail"></p>
+    </div>
+    <button id="card-paint" class="button"></button>
+    <button id="card-close" class="icon-button" aria-label="關閉">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg>
+    </button>
+  </section>
+
+  <aside id="panel" aria-label="足跡與圖層">
+    <header>
+      <h1>臺灣 368 足跡</h1>
+      <p class="score"><strong id="town-count">0</strong><span>/ 368 鄉鎮市區</span></p>
+      <p class="score minor"><strong id="county-count">0</strong><span>/ 22 縣市</span></p>
+      <div class="meter" aria-hidden="true"><i id="meter"></i></div>
+      <button id="panel-toggle" class="icon-button" aria-expanded="false" aria-controls="panel-more" aria-label="圖層與檔案">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 12.5 5-5 5 5"/></svg>
+      </button>
+    </header>
+
+    <fieldset class="palette">
+      <legend>點地圖上色，再點一次清除</legend>
+      <div id="swatches"></div>
+      <button id="undo" class="button quiet" type="button" disabled>復原</button>
+    </fieldset>
+
+    <div id="panel-more">
+      <fieldset class="layers">
+        <legend>顯示</legend>
+        <label><input type="checkbox" data-layer="peaks"><i class="key peak"></i>山頭</label>
+        <label><input type="checkbox" data-layer="hsr"><i class="key hsr"></i>高鐵</label>
+        <label><input type="checkbox" data-layer="tra"><i class="key tra"></i>臺鐵</label>
+        <label><input type="checkbox" data-layer="afr"><i class="key afr"></i>阿里山林鐵</label>
+      </fieldset>
+
+      <label class="basemap">
+        <span>底圖</span>
+        <select id="basemap">
+          <option value="none">素面</option>
+          <option value="EMAPX99">電子地圖</option>
+          <option value="EMAP">電子地圖（含文字）</option>
+          <option value="PHOTO2">正射影像</option>
+        </select>
+      </label>
+
+      <div class="files">
+        <button id="export" class="button" type="button">匯出 YAML</button>
+        <button id="import" class="button" type="button">匯入</button>
+        <button id="clear" class="button quiet" type="button">全部清除</button>
+        <input id="file" type="file" accept=".yaml,.yml,.json,application/yaml,text/yaml,text/plain" hidden>
+      </div>
+      <p class="note">紀錄只存在這個瀏覽器裡，換裝置或清除瀏覽資料前請先匯出。</p>
+      <p class="note">圖資：<a href="https://www.nlsc.gov.tw/" target="_blank" rel="noopener">內政部國土測繪中心</a>、內政部國家公園署</p>
+    </div>
+  </aside>
+
+  <dialog id="import-dialog" aria-labelledby="import-title">
+    <h2 id="import-title">匯入足跡</h2>
+    <p id="import-summary"></p>
+    <details id="import-problems" hidden>
+      <summary></summary>
+      <ul></ul>
+    </details>
+    <form method="dialog">
+      <button class="button quiet" value="cancel">取消</button>
+      <button class="button" value="merge">合併到現有紀錄</button>
+      <button class="button primary" value="replace">取代現有紀錄</button>
+    </form>
+  </dialog>
+
+  <div id="toast" role="status" hidden></div>
+  <script>
+    // 以 file:// 開啟時瀏覽器會擋下 ES module，app.js 不會執行，只能在這裡提示
+    if (location.protocol === 'file:') {
+      const toast = document.getElementById('toast');
+      toast.textContent = '請透過本機伺服器開啟，直接點兩下 index.html 無法載入地圖（見 README）。';
+      toast.hidden = false;
+    }
+  </script>
+</body>
+</html>
