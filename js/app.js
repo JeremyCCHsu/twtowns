@@ -42,7 +42,7 @@ function toast(message, duration = 3500) {
 
 const LEVEL_HINTS = {
   county: '點縣市上色，再點一次清除',
-  town: '點鄉鎮市區，展開裡面的村里',
+  town: '點一下整區上色；放大後可逐里點選',
   village: '點村里上色，再點一次清除',
 };
 
@@ -50,20 +50,19 @@ async function start() {
   const regions = await loadRegions();
   const store = createStore(regions);
   let selected = null;
-  let focus = null; // 鄉鎮市區層級中展開的那一區
+  let expanded = null; // 選取的鄉鎮市區夠大時，會展開成可逐里點選
+  let villagesShown = false;
 
   const view = await createMap(regions, {
     onPick(region) {
-      if (settings.level !== 'town') {
-        store.toggle(region.code, settings.color);
-        select(region);
-      } else if (region.level === 'village') {
-        store.toggle(region.code, settings.color); // 卡片維持在整區，顯示走過的比例
-      } else if (region !== focus) {
-        openTown(region);
-        view.reveal(region);
+      if (region.level === 'town') {
+        pickTown(region);
+      } else {
+        store.toggle(region, settings.color);
+        if (settings.level !== 'town') select(region); // 逐里點選時，卡片維持在整區
       }
     },
+    onMoveEnd: syncExpanded,
     onHover(text, point) {
       const tip = $('tooltip');
       tip.hidden = !text;
@@ -80,6 +79,7 @@ async function start() {
   function select(region) {
     selected = region;
     view.select(region);
+    syncExpanded();
     renderCard();
   }
 
@@ -87,7 +87,7 @@ async function start() {
     $('card').hidden = !selected;
     if (!selected) return;
     const { level, name, parent } = selected;
-    const { own, count, total } = store.status(selected);
+    const { count, total } = store.status(selected);
     $('card-name').textContent = name;
     $('card-detail').textContent = {
       county: () => `走過 ${count}/${total} 個鄉鎮市區`,
@@ -95,20 +95,41 @@ async function start() {
       village: () => `${parent.parent.name} ${parent.name}`,
     }[level]();
     const whole = level === 'town' ? `整${name.at(-1)}` : ''; // 整區、整鄉、整鎮、整市
-    $('card-paint').textContent = own ? `清除${whole}` : `${whole}上色`;
-    $('card-paint').classList.toggle('primary', !own);
+    $('card-paint').textContent = isPainted(selected) ? `清除${whole}` : `${whole}上色`;
+    $('card-paint').classList.toggle('primary', !isPainted(selected));
+    $('card-zoom').hidden = level !== 'town' || expanded === selected;
   }
 
-  $('card-paint').addEventListener('click', () => {
-    if (store.color(selected.code)) store.remove(selected.code);
-    else store.toggle(selected.code, settings.color);
-  });
-  $('card-close').addEventListener('click', () => (focus ? openTown(null) : select(null)));
+  /** 卡片按鈕該顯示「清除」：縣市看有沒有直接上色，鄉鎮市區看是否每個里都塗了。 */
+  function isPainted(region) {
+    if (region.level === 'village') return Boolean(store.villageColor(region.code));
+    const { own, count, total } = store.status(region);
+    return Boolean(own) || (region.level === 'town' && count === total);
+  }
+
+  $('card-paint').addEventListener('click', () =>
+    store.set(selected, isPainted(selected) ? null : settings.color));
+  $('card-zoom').addEventListener('click', () => view.flyTo(selected));
+  $('card-close').addEventListener('click', () => select(null));
+
+  /**
+   * 在鄉鎮市區層級點到某一區。空白的直接整區上色；已有紀錄的先選取，再點一次才改動，
+   * 而且只走過部分村里的區不會被整區覆蓋，改為放大讓使用者逐里點選。
+   */
+  function pickTown(town) {
+    const { count, total } = store.status(town);
+    const again = town === selected;
+    if (again && view.fillsView(town)) return; // 已經（或即將）展開，點到的是沒有村里的地方
+    select(town);
+    if (count === 0) store.set(town, settings.color);
+    else if (count < total) {
+      if (!view.fillsView(town)) view.flyTo(town);
+    } else if (again) store.toggle(town, settings.color);
+  }
 
   // ---- 行政等級 ----
 
   let villagesReady;
-  let villagesShown = false;
   /** 載入村里界並放上地圖；重複呼叫只會做一次，失敗後可以重試。 */
   function ensureVillages() {
     villagesReady ??= regions.loadVillages().then(
@@ -116,6 +137,7 @@ async function start() {
         view.addVillages();
         villagesShown = true;
         view.paint(store);
+        syncExpanded();
       },
       (error) => {
         villagesReady = undefined;
@@ -137,24 +159,28 @@ async function start() {
     }
   }
 
-  /** 展開某個鄉鎮市區的村里；傳入 null 則收合。 */
-  function openTown(town) {
-    focus = town;
-    $('hint').textContent = LEVEL_HINTS[town ? 'village' : 'town'];
-    view.setLevel('town', focus);
+  /** 選取的鄉鎮市區在畫面上夠大就展開村里，縮小後收合。 */
+  function syncExpanded() {
+    if (settings.level !== 'town') return;
+    const fits = selected?.level === 'town' && view.fillsView(selected);
+    if (fits) needVillages();
+    const next = fits && villagesShown ? selected : null;
+    if (next === expanded) return;
+    expanded = next;
+    $('hint').textContent = LEVEL_HINTS[expanded ? 'village' : 'town'];
+    view.setLevel('town', expanded);
     view.paint(store);
-    select(town);
-    if (town) needVillages();
+    renderCard();
   }
 
   function setLevel(level) {
     saveSetting('level', level);
     document.querySelector(`input[name="level"][value="${level}"]`).checked = true;
     $('hint').textContent = LEVEL_HINTS[level];
-    focus = null;
-    select(null);
+    expanded = null;
     view.setLevel(level);
     view.paint(store);
+    select(null);
     if (level === 'village') needVillages();
   }
   for (const radio of document.querySelectorAll('input[name="level"]')) {
@@ -241,7 +267,8 @@ async function start() {
           ? [region.parent.parent?.name, region.parent.name].filter(Boolean).join(' ')
           : '縣市';
         item.append(region.name, detail);
-        const { color } = store.status(region);
+        const color =
+          region.level === 'village' ? store.villageColor(region.code) : store.status(region).color;
         if (color) {
           const dot = document.createElement('i');
           dot.style.background = HEX[color];
@@ -271,8 +298,7 @@ async function start() {
     closeResults();
     input.blur();
     setLevel(region.level);
-    if (region.level === 'town') openTown(region);
-    else select(region);
+    select(region);
     view.flyTo(region);
   }
 

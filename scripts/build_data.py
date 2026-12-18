@@ -6,15 +6,16 @@
 
 用法：
     uv run scripts/build_data.py              # 全部重建
-    uv run scripts/build_data.py boundaries   # 只重建行政區界（另有 rail、freeways、peaks）
+    uv run scripts/build_data.py boundaries   # 只重建行政區界（另有 rail、freeways、
+                                              # water、peaks）
 
 資料來源（皆為政府資料開放授權條款第 1 版）：
   * 行政區界、臺鐵、高鐵、國道、經建版地形圖 — 內政部國土測繪中心
   * 交流道座標 — 交通部高速公路局
   * 玉山國家公園山峰點位 — 內政部國家公園署
 
-peaks 需要下載約 4 GB 的經建版地形圖；每個檔案抽出需要的圖層後就會刪除，
-只在 .cache/ 留下小型中介檔，重跑時不必再下載。
+water 與 peaks 各需下載約 2 GB 與 4 GB 的經建版地形圖；每個檔案抽出需要的圖層後
+就會刪除，只在 .cache/ 留下小型中介檔，重跑時不必再下載。
 """
 
 import csv
@@ -29,6 +30,7 @@ import urllib.parse
 import urllib.request
 import warnings
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path
 
 import geopandas as gpd
@@ -201,6 +203,12 @@ def write_topology(filename: str, **layers: gpd.GeoDataFrame) -> None:
     write_json(filename, data)
 
 
+def village_name(name: str) -> str:
+    """來源以方括號標記 Big5 沒有的字；其中兩個字只寫了偏旁。"""
+    name = name.replace("石[曹]", "石𥕢").replace("[那]拔", "𦰡拔")
+    return re.sub(r"[\[\]]", "", name)
+
+
 def build_boundaries() -> None:
     print("行政區界")
     villages = fetch_layer(
@@ -228,7 +236,7 @@ def build_boundaries() -> None:
     # 「未編定村里」多為離島礁岩與河口，屬於鄉鎮市區的範圍但不是可以塗色的村里
     named = villages.VILLNAME.notna()
     village_rows = gpd.GeoDataFrame(
-        {"code": villages.VILLCODE[named], "name": villages.VILLNAME[named]},
+        {"code": villages.VILLCODE[named], "name": villages.VILLNAME[named].map(village_name)},
         geometry=pieces.geometry[named],
         crs=WGS84,
     ).sort_values("code", ignore_index=True)
@@ -441,12 +449,11 @@ def build_freeways() -> None:
 
 
 # --------------------------------------------------------------------------
-# 山頭
+# 經建版地形圖（水域與山頭共用）
 # --------------------------------------------------------------------------
 
 TOPO = "經建版地形圖數值資料檔(比例尺{}分之一"
 # 每年只更新部分圖幅，所以由新到舊讀取，每個圖幅採用最新的版本。
-# 比例尺大的在前：同一座山以較精細的圖為準，再用小比例尺補上缺漏的註記。
 TOPO_EDITIONS = {
     "25k": [
         f"{year}{TOPO.format('二萬五千')}"
@@ -458,6 +465,115 @@ TOPO_EDITIONS = {
     ],
     "100k": [f"{year}{TOPO.format('十萬')}" for year in ("114年", "113年", "112年")],
 }
+
+
+def topo_cache(kind: str, edition: str) -> Path:
+    return CACHE / f"{kind}-{edition.split('；')[0].replace('(', '-')}.pkl"
+
+
+@contextmanager
+def topo_archive(edition: str):
+    """下載一份地形圖並開啟，用完即刪除（每份數百 MB）。"""
+    path, inner_path = CACHE / "topo.zip", CACHE / "topo-inner.zip"
+    download_emall(edition, path)
+    try:
+        archive = zipfile.ZipFile(path)
+        nested = [n for n in archive.namelist() if n.lower().endswith(".zip")]
+        if nested and len(archive.namelist()) < 8:  # 部分年度是 zip 中的 zip
+            with archive.open(nested[0]) as src, inner_path.open("wb") as dst:
+                shutil.copyfileobj(src, dst, 1 << 20)
+            archive.close()
+            archive = zipfile.ZipFile(inner_path)
+        with archive:
+            yield archive
+    finally:
+        path.unlink(missing_ok=True)
+        inner_path.unlink(missing_ok=True)
+
+
+def topo_layers(archive: zipfile.ZipFile):
+    """逐一產生 (檔案路徑, 圖幅編號, 圖層名稱)。"""
+    for member in archive.namelist():
+        sheet = re.search(r"(?:^|/)(\d{4,5}(?:NE|NW|SE|SW)?)(?=/)", member)
+        if member.endswith(".shp") and sheet:
+            yield member, sheet[1], real_name(member).rsplit("/", 1)[-1][:-4]
+
+
+# --------------------------------------------------------------------------
+# 水庫與湖泊
+# --------------------------------------------------------------------------
+
+# 地形圖沒有標名稱的大型水域：(經度, 緯度) → 名稱
+LAKE_NAMES = {(120.4744, 22.4456): "大鵬灣"}
+
+
+def extract_water(edition: str):
+    cached = topo_cache("water", edition)
+    if not cached.exists():
+        pieces, sheets = [], set()
+        with topo_archive(edition) as archive:
+            for member, sheet, layer in topo_layers(archive):
+                sheets.add(sheet)
+                if layer not in ("LakeA", "ReserviorA"):  # 原檔拼字如此
+                    continue
+                rows = read_shp(archive, member)
+                if rows.empty or rows.crs is None:
+                    continue
+                rows = rows.to_crs(TWD97_TM2)
+                rows["name"] = rows["nam"] if "nam" in rows else None
+                pieces.append(rows.assign(sheet=sheet)[["name", "sheet", "geometry"]])
+        pd.to_pickle((pd.concat(pieces), sheets), cached)
+    return pd.read_pickle(cached)
+
+
+def build_water() -> None:
+    print("水庫與湖泊")
+    seen, pieces = set(), []
+    for edition in TOPO_EDITIONS["25k"]:
+        rows, sheets = extract_water(edition)
+        pieces.append(rows[rows.sheet.isin(sheets - seen)])
+        seen |= sheets
+    water = pd.concat(pieces, ignore_index=True)
+    water = water[~water.geometry.is_empty & water.geometry.notna()]
+    water["geometry"] = water.geometry.make_valid()
+
+    # 跨圖幅的水域被切成數塊：相接的先合併，名稱取面積最大且有標示的那一塊
+    whole = gpd.GeoSeries(
+        water.geometry.buffer(2).union_all().buffer(-2), crs=TWD97_TM2
+    ).explode(ignore_index=True)
+    joined = gpd.GeoDataFrame(geometry=whole).sjoin(water, predicate="intersects")
+    joined["size"] = water.area.reindex(joined.index_right).values
+    joined["name"] = joined.name.map(
+        lambda n: re.sub(r"\s", "", n) if isinstance(n, str) else ""
+    ).where(lambda n: n.str.contains(r"[\u4e00-\u9fff]") & (n != "無名稱"), "")
+    names = (
+        joined[joined.name != ""].sort_values("size", ascending=False).groupby(level=0).name.first()
+    )
+    table = gpd.GeoDataFrame({"name": names.reindex(whole.index).fillna("")}, geometry=whole)
+    fixes = gpd.GeoSeries(gpd.points_from_xy(*zip(*LAKE_NAMES)), crs=WGS84).to_crs(TWD97_TM2)
+    for point, name in zip(fixes, LAKE_NAMES.values()):
+        table.loc[table.contains(point), "name"] = name
+
+    table["ha"] = (table.area / 1e4).round(1)
+    table = table[(table.ha >= 1) | ((table.name != "") & (table.ha >= 0.1))]
+    table["geometry"] = table.geometry.simplify(8)
+    table = table[~table.geometry.is_empty].to_crs(WGS84).sort_values("ha", ascending=False)
+    table["geometry"] = table.geometry.set_precision(1e-5)
+    features = [
+        {
+            "type": "Feature",
+            "properties": {"name": row.name_, "ha": row.ha, "label": label_point(row.geometry)},
+            "geometry": row.geometry.__geo_interface__,
+        }
+        for row in table.rename(columns={"name": "name_"}).itertuples()
+    ]
+    print(f"  {len(features)} 處，其中 {(table.name != '').sum()} 處有名稱")
+    write_json("water.json", {"type": "FeatureCollection", "features": features})
+
+
+# --------------------------------------------------------------------------
+# 山頭
+# --------------------------------------------------------------------------
 
 # 地形圖的造字區字元
 PRIVATE_USE = {"\ue06f": "峰", "\ue06e": "雞"}
@@ -498,35 +614,19 @@ SUPPLEMENT = {
 
 def extract_topo(edition: str, skip_sheets: set[str]):
     """取出一份地形圖中的山名註記與標高點，略過已有更新版本的圖幅。"""
-    cached = CACHE / f"topo-{edition.split('；')[0].replace('(', '-')}.pkl"
+    cached = topo_cache("topo", edition)
     if not cached.exists():
-        path = CACHE / "topo.zip"
-        inner_path = CACHE / "topo-inner.zip"
-        download_emall(edition, path)
-        outer = zipfile.ZipFile(path)
-        nested = [n for n in outer.namelist() if n.lower().endswith(".zip")]
-        if nested and len(outer.namelist()) < 8:  # 部分年度是 zip 中的 zip
-            with outer.open(nested[0]) as src, inner_path.open("wb") as dst:
-                shutil.copyfileobj(src, dst, 1 << 20)
-            outer.close()
-            path.unlink()
-            path = inner_path
-            outer = zipfile.ZipFile(path)
         labels, heights, sheets = [], [], set()
-        with outer:
-            for member in outer.namelist():
-                sheet = re.search(r"(?:^|/)(\d{4,5}(?:NE|NW|SE|SW)?)(?=/)", member)
-                if not member.endswith(".shp") or not sheet:
-                    continue
-                sheets.add(sheet[1])
-                layer = real_name(member).rsplit("/", 1)[-1][:-4]
+        with topo_archive(edition) as archive:
+            for member, sheet, layer in topo_layers(archive):
+                sheets.add(sheet)
                 is_label = re.fullmatch(r"第[八十]類註記_[黑棕]色", layer)
                 if not is_label and layer not in ("ElevP", "ControlP"):
                     continue
-                rows = read_shp(outer, member)
+                rows = read_shp(archive, member)
                 if rows.empty or rows.crs is None:
                     continue
-                rows = rows.to_crs(TWD97_TM2).assign(sheet=sheet[1])
+                rows = rows.to_crs(TWD97_TM2).assign(sheet=sheet)
                 if is_label:
                     rows["text"] = rows.TextString
                     rows["tenth"] = layer.startswith("第十")
@@ -534,7 +634,6 @@ def extract_topo(edition: str, skip_sheets: set[str]):
                 else:
                     rows["z"] = rows[next(c for c in rows.columns if c.startswith("zv"))]
                     heights.append(rows[["z", "sheet", "geometry"]])
-        path.unlink()
         pd.to_pickle((pd.concat(labels), pd.concat(heights), sheets), cached)
     labels, heights, sheets = pd.read_pickle(cached)
     fresh = sheets - skip_sheets
@@ -555,6 +654,7 @@ def build_peaks() -> None:
     if len(BAIYUE) != 100:
         raise RuntimeError(f"百岳名單有 {len(BAIYUE)} 座")
 
+    # 比例尺大的在前：同一座山以較精細的圖為準，再用小比例尺補上缺漏的註記
     by_scale, all_heights = {}, []
     for scale, editions in TOPO_EDITIONS.items():
         seen, labels = set(), []
@@ -683,6 +783,7 @@ STEPS = {
     "boundaries": build_boundaries,
     "rail": build_rail,
     "freeways": build_freeways,
+    "water": build_water,
     "peaks": build_peaks,
 }
 

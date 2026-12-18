@@ -20,17 +20,30 @@ const OVERLAYS = {
   afr: ['afr-line', 'afr-stations', 'afr-labels'],
 };
 
-/** 行政等級 → 地圖圖層。鄉鎮市區層級選了某一區時，另外疊上該區的村里。 */
+/** 行政等級 → 地圖圖層。鄉鎮市區層級展開某一區時，另外疊上該區的村里。 */
 const VILLAGE_LAYERS = ['village-fill', 'village-line', 'village-labels'];
 const LEVEL_LAYERS = {
   county: ['county-fill', 'county-labels'],
   town: ['town-fill', 'town-line', 'town-labels', 'county-names-far'],
   village: [...VILLAGE_LAYERS, 'town-line', 'town-labels', 'county-names-far'],
 };
+/** 水庫與湖泊只畫在素面地圖上，其他底圖本身就有。 */
+const WATER_LAYERS = ['water', 'water-labels'];
 const ALL_LEVEL_LAYERS = [...new Set(Object.values(LEVEL_LAYERS).flat())];
 
 const zoomed = (...stops) => ['interpolate', ['linear'], ['zoom'], ...stops];
 const system = (id) => ['==', ['get', 'system'], id];
+
+const BORDERS = {
+  'town-line': {
+    normal: { color: '#a9b9bf', width: zoomed(6, 0.4, 9, 0.9, 13, 1.6) },
+    heavy: { color: '#58717b', width: zoomed(6, 0.5, 9, 1.3, 12, 2.2, 15, 3.4) },
+  },
+  'county-line': {
+    normal: { color: '#7b929b', width: zoomed(6, 0.9, 9, 1.8, 13, 3) },
+    heavy: { color: '#2f4853', width: zoomed(6, 1, 9, 2.2, 12, 3.4, 15, 5) },
+  },
+};
 
 const EMPTY = { type: 'FeatureCollection', features: [] };
 
@@ -155,6 +168,7 @@ function buildStyle(regions) {
       village: { type: 'geojson', data: EMPTY, promoteId: 'code', tolerance: 0.2 },
       'town-points': { type: 'geojson', data: EMPTY },
       'village-points': { type: 'geojson', data: EMPTY },
+      water: { type: 'geojson', data: 'data/water.json', tolerance: 0.2 },
       freeways: { type: 'geojson', data: 'data/freeway-lines.json' },
       interchanges: { type: 'geojson', data: 'data/interchanges.json' },
       'county-points': { type: 'geojson', data: EMPTY },
@@ -168,15 +182,17 @@ function buildStyle(regions) {
       fill('town'),
       fill('county'),
       fill('village'),
+      {
+        id: 'water',
+        type: 'fill',
+        source: 'water',
+        paint: { 'fill-color': '#a5cbdb', 'fill-outline-color': '#6fa3b8' },
+      },
       line('village-line', 'village', {
         paint: { 'line-color': '#b4c2c7', 'line-width': zoomed(9, 0.4, 12, 0.8, 15, 1.4) },
       }),
-      line('town-line', 'town', {
-        paint: { 'line-color': '#a9b9bf', 'line-width': zoomed(6, 0.4, 9, 0.9, 13, 1.6) },
-      }),
-      line('county-line', 'county', {
-        paint: { 'line-color': '#7b929b', 'line-width': zoomed(6, 0.9, 9, 1.8, 13, 3) },
-      }),
+      line('town-line', 'town', {}), // 顏色與粗細見 BORDERS
+      line('county-line', 'county', {}),
 
       line('freeway-casing', 'freeways', {
         paint: { 'line-color': '#7d5c0c', 'line-width': zoomed(6, 2, 9, 4, 13, 7.5) },
@@ -262,6 +278,19 @@ function buildStyle(regions) {
         },
         paint: { 'text-color': '#22573b', 'text-halo-color': HALO, 'text-halo-width': 1.3 },
       },
+      label('water-labels', 'water', {
+        // 大的先出現，放大後逐漸顯示小的湖泊
+        filter: [
+          'all', ['!=', ['get', 'name'], ''],
+          ['>=', ['get', 'ha'], ['step', ['zoom'], 9999, 8, 600, 9, 100, 10, 20, 11, 4, 12, 0]],
+        ],
+        layout: {
+          'text-field': ['get', 'name'],
+          'text-size': zoomed(8, 10.5, 13, 13),
+          'symbol-sort-key': ['-', 0, ['get', 'ha']],
+        },
+        paint: { 'text-color': '#24627c' },
+      }),
       label('village-labels', 'village-points', {
         minzoom: 11.5,
         layout: {
@@ -328,13 +357,13 @@ function buildStyle(regions) {
   };
 }
 
-export async function createMap(regions, { onPick, onHover }) {
+export async function createMap(regions, { onPick, onHover, onMoveEnd }) {
   const desktop = matchMedia('(min-width: 761px)');
   /** 避開側欄、搜尋列；withCard 時也避開底部的地區卡片。 */
   const padding = (withCard) =>
     desktop.matches
       ? { top: withCard ? 72 : 24, bottom: withCard ? 110 : 24, left: 320, right: 60 }
-      : { top: 72, bottom: withCard ? 215 : 130, left: 12, right: 12 };
+      : { top: 72, bottom: withCard ? 240 : 130, left: 12, right: 12 };
 
   const map = new maplibregl.Map({
     container: 'map',
@@ -364,11 +393,11 @@ export async function createMap(regions, { onPick, onHover }) {
   await map.once('load');
 
   let level = 'town';
-  let focus = null; // 鄉鎮市區層級中，正在顯示村里的那一區
+  let expanded = null; // 鄉鎮市區層級中，正在顯示村里的那一區
   let basemap = 'none';
 
   function regionAt(point) {
-    const layers = focus ? ['village-fill', 'town-fill'] : [`${level}-fill`];
+    const layers = expanded ? ['village-fill', 'town-fill'] : [`${level}-fill`];
     return map.queryRenderedFeatures(point, { layers })[0]?.id; // 最上層的在前
   }
 
@@ -376,6 +405,8 @@ export async function createMap(regions, { onPick, onHover }) {
     const code = regionAt(event.point);
     if (code) onPick(regions.byCode.get(code));
   });
+
+  map.on('moveend', onMoveEnd);
 
   if (matchMedia('(hover: hover)').matches) {
     const spots = ['peaks', 'hsr-stations', 'tra-stations', 'afr-stations', 'interchanges'];
@@ -426,11 +457,10 @@ export async function createMap(regions, { onPick, onHover }) {
       setFill(county, color, shade(strength));
     }
     for (const town of regions.towns) {
-      const { own, color, strength } = store.status(town);
-      // 展開的那一區改由各村里呈現；整區塗過的則留一層淡色在底下
-      if (town === focus) setFill(town, own, 0.5);
-      else setFill(town, color, shade(strength));
-      for (const village of town.children) setFill(village, store.color(village.code), 1);
+      const { color, strength } = store.status(town);
+      // 展開的那一區改由各村里呈現
+      setFill(town, town === expanded ? null : color, shade(strength));
+      for (const village of town.children) setFill(village, store.villageColor(village.code), 1);
     }
 
     const progress = (region) => {
@@ -439,7 +469,10 @@ export async function createMap(regions, { onPick, onHover }) {
     };
     map.getSource('county-points').setData(labelPoints(regions.counties, progress));
     map.getSource('town-points').setData(
-      labelPoints(regions.towns, (town) => (store.status(town).count ? progress(town) : {})),
+      labelPoints(regions.towns, (town) => {
+        const { count, total } = store.status(town);
+        return count > 0 && count < total ? progress(town) : {};
+      }),
     );
   }
 
@@ -455,20 +488,28 @@ export async function createMap(regions, { onPick, onHover }) {
       );
     },
 
-    /** focusTown 只用於鄉鎮市區層級：顯示該區的村里。之後需要再呼叫 paint。 */
-    setLevel(next, focusTown = null) {
+    /** expandedTown 只用於鄉鎮市區層級：顯示該區的村里。之後需要再呼叫 paint。 */
+    setLevel(next, expandedTown = null) {
       level = next;
-      focus = focusTown;
-      const visible = new Set([...LEVEL_LAYERS[level], ...(focus ? VILLAGE_LAYERS : [])]);
+      expanded = expandedTown;
+      const visible = new Set([...LEVEL_LAYERS[level], ...(expanded ? VILLAGE_LAYERS : [])]);
       for (const id of ALL_LEVEL_LAYERS) show([id], visible.has(id));
 
-      const inFocus = focus ? ['==', ['slice', ['get', 'code'], 0, 8], focus.code] : null;
-      for (const id of VILLAGE_LAYERS) map.setFilter(id, inFocus);
-      map.setFilter('town-labels', focus ? ['!=', ['get', 'code'], focus.code] : null);
+      const inside = expanded ? ['==', ['slice', ['get', 'code'], 0, 8], expanded.code] : null;
+      for (const id of VILLAGE_LAYERS) map.setFilter(id, inside);
+      map.setFilter('town-labels', expanded ? ['!=', ['get', 'code'], expanded.code] : null);
       // 看全臺時村里太密，放大後才畫界線與名稱
-      map.setLayerZoomRange('village-line', focus ? 0 : 9, 24);
-      map.setLayerZoomRange('village-labels', focus ? 10 : 11.5, 24);
+      map.setLayerZoomRange('village-line', expanded ? 0 : 9, 24);
+      map.setLayerZoomRange('village-labels', expanded ? 10 : 11.5, 24);
       map.setLayerZoomRange('town-labels', 8.4, level === 'village' ? 12.5 : 24);
+
+      // 顯示村里時加重區界與縣市界，才不會混在村里界之中
+      const heavy = visible.has('village-line');
+      for (const id of ['town-line', 'county-line']) {
+        const { color, width } = BORDERS[id][heavy ? 'heavy' : 'normal'];
+        map.setPaintProperty(id, 'line-color', color);
+        map.setPaintProperty(id, 'line-width', width);
+      }
     },
 
     setOverlay(name, visible) {
@@ -479,7 +520,7 @@ export async function createMap(regions, { onPick, onHover }) {
       if (map.getLayer('basemap')) map.removeLayer('basemap');
       if (map.getSource('basemap')) map.removeSource('basemap');
       basemap = next;
-      map.setLayoutProperty('land', 'visibility', next === 'none' ? 'visible' : 'none');
+      show(['land', ...WATER_LAYERS], next === 'none');
       if (next === 'none') return;
       map.addSource('basemap', {
         type: 'raster',
@@ -507,8 +548,8 @@ export async function createMap(regions, { onPick, onHover }) {
       );
     },
 
-    /** 地區在畫面上太小、不好點選裡面的村里時，才放大過去。 */
-    reveal(region) {
+    /** 地區在畫面上夠大，可以點選裡面的村里。 */
+    fillsView(region) {
       const [west, south, east, north] = region.bounds;
       const a = map.project([west, north]);
       const b = map.project([east, south]);
@@ -518,14 +559,14 @@ export async function createMap(regions, { onPick, onHover }) {
         (b.x - a.x) / (clientWidth - pad.left - pad.right),
         (b.y - a.y) / (clientHeight - pad.top - pad.bottom),
       );
-      if (share < 0.45) this.flyTo(region);
+      return share >= 0.3;
     },
 
     flyTo(region) {
       const [west, south, east, north] = region.bounds;
       map.fitBounds([[west, south], [east, north]], {
         padding: padding(true),
-        maxZoom: region.level === 'village' ? 14.5 : 13.5,
+        maxZoom: region.level === 'village' ? 14.5 : 16,
         duration: 900,
       });
     },

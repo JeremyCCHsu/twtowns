@@ -20,24 +20,25 @@ const COUNTIES = '縣市';
 
 const HEADER = `# 臺灣 368 足跡地圖
 # 顏色可用：${COLORS.map((c) => `${c.id}（${c.name}）`).join('、')}
+# 「鄉鎮市區」代表整區塗滿；只走過部分村里的列在「村里」
 # 可以直接編輯；也接受簡寫，例如「臺北市: [信義區, 大安區]」
 `;
 
 /** 匯出時若有村里紀錄，需要先載入村里界才知道名稱。 */
 export async function toYaml(store, regions, date) {
-  if (store.villageCount) await regions.loadVillages();
+  if (store.hasVillages) await regions.loadVillages();
 
   const villages = {};
   const towns = {};
   const counties = {};
   for (const county of regions.counties) {
-    const own = store.color(county.code);
+    const own = store.recorded(county.code);
     if (own) counties[county.name] = own;
     for (const town of county.children) {
-      const color = store.color(town.code);
+      const color = store.recorded(town.code);
       if (color) (towns[county.name] ??= {})[town.name] = color;
       for (const village of town.children) {
-        const villageColor = store.color(village.code);
+        const villageColor = store.recorded(village.code);
         if (villageColor) {
           ((villages[county.name] ??= {})[town.name] ??= {})[village.name] = villageColor;
         }

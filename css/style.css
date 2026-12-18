@@ -282,7 +282,9 @@ dialog form { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8p
   .layers label { min-height: 44px; }
 
   #card { left: var(--gap); right: var(--gap); bottom: calc(var(--panel-height, 116px) + var(--gap)); transform: none; }
-  #card div { min-width: 0; }
+  #card { flex-wrap: wrap; }
+  #card div { flex: 1 1 60%; min-width: 0; }
+  #card .button { order: 1; flex: 1; margin-bottom: 4px; }
 
   #map .maplibregl-ctrl-top-right { top: calc(64px + env(safe-area-inset-top)); }
   #map .maplibregl-ctrl-bottom-right { bottom: var(--panel-height, 116px); }

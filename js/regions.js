@@ -1,8 +1,9 @@
 // 行政區資料：載入界線、建立查詢表、搜尋。
 
-/** 「台」與「臺」混用很常見，比對前一律統一。 */
+/** 比對前統一寫法：「台」與「臺」混用很常見，罕用字則允許以常用字代替。 */
 export const normalize = (text) =>
-  String(text).trim().toLowerCase().replaceAll('台', '臺').replace(/\s+/g, '');
+  String(text).toLowerCase().replace(/\s+/g, '')
+    .replaceAll('台', '臺').replaceAll('𥕢', '曹').replaceAll('𦰡', '那');
 
 async function loadJson(url) {
   const response = await fetch(url);
