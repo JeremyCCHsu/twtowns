@@ -10,6 +10,11 @@ async function loadJson(url) {
   return response.json();
 }
 
+/** 村里代碼是 11 碼，前 8 碼就是所屬鄉鎮市區的代碼。 */
+const VILLAGE_CODE = /^\d{11}$/;
+export const isVillageCode = (code) => VILLAGE_CODE.test(code);
+export const townCodeOf = (villageCode) => villageCode.slice(0, 8);
+
 /**
  * 用於縮放到該地區的範圍。旗津區含太平島、頭城鎮含釣魚臺，
  * 所以只取標籤所在地附近的陸塊，以免鏡頭拉到整個南海。
@@ -29,52 +34,84 @@ function nearbyBounds(geometry, [x, y]) {
   return box;
 }
 
+/**
+ * 地區物件：{ code, level, name, label, bounds, parent, children, childCount }
+ * level 為 county / town / village；鄉鎮市區的 children 在村里界載入後才有內容，
+ * 但 childCount 一開始就正確。
+ */
 export async function loadRegions() {
   const topology = await loadJson('data/boundaries.json');
   const geojson = {
     town: topojson.feature(topology, topology.objects.towns),
     county: topojson.feature(topology, topology.objects.counties),
+    village: null,
   };
 
-  /** 代碼 → 地區；縣市代碼 5 碼、鄉鎮市區 8 碼，不會重複。 */
+  /** 代碼 → 地區；縣市 5 碼、鄉鎮市區 8 碼、村里 11 碼，不會重複。 */
   const byCode = new Map();
-  for (const { properties: p, geometry } of geojson.county.features) {
-    byCode.set(p.code, {
-      code: p.code, level: 'county', name: p.name, en: p.en, label: p.label,
-      bounds: nearbyBounds(geometry, p.label), towns: [],
-    });
-  }
-  for (const { properties: p, geometry } of geojson.town.features) {
-    const county = byCode.get(p.county);
-    const town = {
-      code: p.code, level: 'town', name: p.name, en: p.en, label: p.label,
-      bounds: nearbyBounds(geometry, p.label), county,
+  const index = [];
+
+  function register(level, { properties: p, geometry }, parent, childCount = 0) {
+    const region = {
+      code: p.code, level, name: p.name, label: p.label,
+      bounds: nearbyBounds(geometry, p.label), parent, children: [], childCount,
     };
-    county.towns.push(town);
-    byCode.set(p.code, town);
+    parent?.children.push(region);
+    byCode.set(p.code, region);
+    let path = '';
+    for (let r = region; r; r = r.parent) path = r.name + path;
+    index.push({
+      region,
+      name: normalize(p.name),
+      path: normalize(path),
+      near: normalize((parent?.name ?? '') + p.name),
+      // 村里要輸入到比上一級更完整才比對路徑，否則搜尋「信義區」會跑出整區的里
+      pathFrom: level === 'village' ? path.length - p.name.length + 1 : 0,
+      nearFrom: level === 'village' ? parent.name.length + 1 : 0,
+      en: p.en ? normalize(p.en) : null,
+    });
+    return region;
   }
 
-  const all = [...byCode.values()];
-  const index = all.map((region) => ({
-    region,
-    name: normalize(region.name),
-    full: normalize((region.county?.name ?? '') + region.name),
-    en: normalize(region.en),
-  }));
+  const counties = geojson.county.features.map((f) => register('county', f));
+  const towns = geojson.town.features.map((f) =>
+    register('town', f, byCode.get(f.properties.county), f.properties.villages));
+  for (const county of counties) county.childCount = county.children.length;
+
+  let villagesPromise;
+  /** 村里界檔案較大，第一次需要時才載入；失敗後可以重試。 */
+  function loadVillages() {
+    villagesPromise ??= loadJson('data/villages.json').then(
+      (data) => {
+        geojson.village = topojson.feature(data, data.objects.villages);
+        for (const feature of geojson.village.features) {
+          register('village', feature, byCode.get(townCodeOf(feature.properties.code)));
+        }
+      },
+      (error) => {
+        villagesPromise = undefined;
+        throw error;
+      },
+    );
+    return villagesPromise;
+  }
+
+  const LEVEL_ORDER = { county: 0, town: 0.4, village: 0.8 };
 
   function search(query, limit = 30) {
     const q = normalize(query);
     if (!q) return [];
     const scored = [];
-    for (const { region, name, full, en } of index) {
+    for (const { region, name, path, near, pathFrom, nearFrom, en } of index) {
       let score;
       if (name === q) score = 0;
       else if (name.startsWith(q)) score = 1;
-      else if (full.startsWith(q)) score = 2;
-      else if (name.includes(q) || full.includes(q)) score = 3;
-      else if (en.startsWith(q)) score = 4;
+      else if (q.length >= pathFrom && path.startsWith(q)) score = 2;
+      else if (q.length >= nearFrom && near.startsWith(q)) score = 2;
+      else if (name.includes(q)) score = 3;
+      else if (en?.startsWith(q)) score = 4;
       else continue;
-      scored.push({ region, score: score + (region.level === 'county' ? 0 : 0.5) });
+      scored.push({ region, score: score + LEVEL_ORDER[region.level] });
     }
     return scored.sort((a, b) => a.score - b.score).slice(0, limit).map((s) => s.region);
   }
@@ -82,8 +119,10 @@ export async function loadRegions() {
   return {
     geojson,
     byCode,
-    counties: all.filter((r) => r.level === 'county'),
-    towns: all.filter((r) => r.level === 'town'),
+    counties,
+    towns,
+    villageTotal: towns.reduce((sum, town) => sum + town.childCount, 0),
+    loadVillages,
     search,
   };
 }

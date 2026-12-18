@@ -1,5 +1,9 @@
 // 匯出 / 匯入。檔案以名稱而非代碼為鍵，方便直接用文字編輯器修改：
 //
+//   村里:
+//     臺北市:
+//       信義區:
+//         西村里: red
 //   鄉鎮市區:
 //     臺北市:
 //       信義區: red
@@ -10,6 +14,7 @@ import { dump, load } from '../vendor/js-yaml/js-yaml.esm.min.mjs';
 import { normalize } from './regions.js';
 import { COLORS, HEX } from './store.js';
 
+const VILLAGES = '村里';
 const TOWNS = '鄉鎮市區';
 const COUNTIES = '縣市';
 
@@ -18,20 +23,31 @@ const HEADER = `# 臺灣 368 足跡地圖
 # 可以直接編輯；也接受簡寫，例如「臺北市: [信義區, 大安區]」
 `;
 
-export function toYaml(store, regions, date) {
+/** 匯出時若有村里紀錄，需要先載入村里界才知道名稱。 */
+export async function toYaml(store, regions, date) {
+  if (store.villageCount) await regions.loadVillages();
+
+  const villages = {};
   const towns = {};
   const counties = {};
   for (const county of regions.counties) {
     const own = store.color(county.code);
     if (own) counties[county.name] = own;
-    for (const town of county.towns) {
+    for (const town of county.children) {
       const color = store.color(town.code);
       if (color) (towns[county.name] ??= {})[town.name] = color;
+      for (const village of town.children) {
+        const villageColor = store.color(village.code);
+        if (villageColor) {
+          ((villages[county.name] ??= {})[town.name] ??= {})[village.name] = villageColor;
+        }
+      }
     }
   }
   const document = { 版本: 1, 匯出日期: date };
-  if (Object.keys(towns).length) document[TOWNS] = towns;
-  if (Object.keys(counties).length) document[COUNTIES] = counties;
+  for (const [key, section] of [[VILLAGES, villages], [TOWNS, towns], [COUNTIES, counties]]) {
+    if (Object.keys(section).length) document[key] = section;
+  }
   return HEADER + dump(document, { lineWidth: -1 });
 }
 
@@ -41,14 +57,14 @@ const isMapping = (value) => value !== null && typeof value === 'object' && !Arr
 function pairs(value) {
   if (Array.isArray(value)) return value.map((name) => [String(name), undefined]);
   if (isMapping(value)) return Object.entries(value);
-  return null;
+  return [];
 }
 
 /**
  * 解析匯入的文字（YAML，或身為其子集的 JSON）。
  * 認不得的項目不會中斷匯入，而是列在 problems 讓使用者知道。
  */
-export function fromYaml(text, regions, defaultColor) {
+export async function fromYaml(text, regions, defaultColor) {
   let document;
   try {
     document = load(text);
@@ -56,43 +72,38 @@ export function fromYaml(text, regions, defaultColor) {
     const line = error.mark ? `（第 ${error.mark.line + 1} 行）` : '';
     throw new Error(`檔案格式有誤${line}，請確認是有效的 YAML。`);
   }
-  if (!isMapping(document) || !(TOWNS in document || COUNTIES in document)) {
-    throw new Error(`檔案中找不到「${TOWNS}」或「${COUNTIES}」，不是足跡地圖的匯出檔。`);
+  const sections = [VILLAGES, TOWNS, COUNTIES];
+  if (!isMapping(document) || !sections.some((key) => key in document)) {
+    throw new Error(`檔案中找不到「${sections.join('」「')}」任何一項，不是足跡地圖的匯出檔。`);
+  }
+  if (document[VILLAGES]) {
+    await regions.loadVillages().catch(() => {
+      throw new Error('檔案含有村里紀錄，但村里界載入失敗，請檢查網路後再試一次。');
+    });
   }
 
   const entries = [];
   const problems = [];
-  const countyByName = new Map(regions.counties.map((c) => [normalize(c.name), c]));
 
-  const add = (region, color, label) => {
-    if (color !== undefined && color !== null && !HEX[color]) {
-      problems.push(`${label}：沒有「${color}」這個顏色，改用預設色`);
-    }
-    entries.push([region.code, HEX[color] ? color : defaultColor]);
-  };
-
-  for (const [countyName, value] of pairs(document[COUNTIES] ?? {}) ?? []) {
-    const county = countyByName.get(normalize(countyName));
-    if (county) add(county, value, countyName);
-    else problems.push(`找不到縣市「${countyName}」`);
-  }
-
-  for (const [countyName, value] of pairs(document[TOWNS] ?? {}) ?? []) {
-    const county = countyByName.get(normalize(countyName));
-    if (!county) {
-      problems.push(`找不到縣市「${countyName}」`);
-      continue;
-    }
-    const list = pairs(value);
-    if (!list) {
-      problems.push(`「${countyName}」底下沒有鄉鎮市區`);
-      continue;
-    }
-    for (const [townName, color] of list) {
-      const town = county.towns.find((t) => normalize(t.name) === normalize(townName));
-      if (town) add(town, color, countyName + townName);
-      else problems.push(`${countyName}沒有「${townName}」`);
+  /** 沿著「縣市 → 鄉鎮市區 → 村里」往下走，到達 depth 指定的層級時記錄顏色。 */
+  function read(section, candidates, depth, path) {
+    for (const [name, value] of pairs(section)) {
+      const region = candidates.find((r) => normalize(r.name) === normalize(name));
+      if (!region) {
+        problems.push(path ? `${path}沒有「${name}」` : `找不到縣市「${name}」`);
+      } else if (depth > 0) {
+        if (!pairs(value).length) problems.push(`「${path}${name}」底下沒有內容`);
+        read(value, region.children, depth - 1, path + name);
+      } else {
+        if (value !== undefined && value !== null && !HEX[value]) {
+          problems.push(`${path}${name}：沒有「${value}」這個顏色，改用預設色`);
+        }
+        entries.push([region.code, HEX[value] ? value : defaultColor]);
+      }
     }
   }
+  read(document[COUNTIES], regions.counties, 0, '');
+  read(document[TOWNS], regions.counties, 1, '');
+  read(document[VILLAGES], regions.counties, 2, '');
   return { entries, problems };
 }

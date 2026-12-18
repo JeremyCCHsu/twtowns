@@ -1,21 +1,23 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["geopandas>=1.0", "pyogrio", "scipy", "topojson>=1.9"]
+# dependencies = ["geopandas>=1.0", "pyogrio", "scipy", "topojson>=1.9", "shapely>=2.1"]
 # ///
 """從政府開放資料產生網站用的 data/*.json。
 
 用法：
     uv run scripts/build_data.py              # 全部重建
-    uv run scripts/build_data.py boundaries   # 只重建行政區界（另有 rail、peaks）
+    uv run scripts/build_data.py boundaries   # 只重建行政區界（另有 rail、freeways、peaks）
 
 資料來源（皆為政府資料開放授權條款第 1 版）：
-  * 行政區界、臺鐵、高鐵、經建版地形圖 — 內政部國土測繪中心
+  * 行政區界、臺鐵、高鐵、國道、經建版地形圖 — 內政部國土測繪中心
+  * 交流道座標 — 交通部高速公路局
   * 玉山國家公園山峰點位 — 內政部國家公園署
 
 peaks 需要下載約 4 GB 的經建版地形圖；每個檔案抽出需要的圖層後就會刪除，
 只在 .cache/ 留下小型中介檔，重跑時不必再下載。
 """
 
+import csv
 import html
 import http.cookiejar
 import json
@@ -32,6 +34,7 @@ from pathlib import Path
 import geopandas as gpd
 import numpy as np
 import pandas as pd
+import shapely
 from scipy.spatial import cKDTree
 
 warnings.filterwarnings("ignore", category=RuntimeWarning)
@@ -177,64 +180,92 @@ def load_towns() -> gpd.GeoDataFrame:
     return towns.set_crs(WGS84, allow_override=True)
 
 
-def build_boundaries() -> None:
+def label_point(geometry) -> list[float]:
+    """標籤放在最大的一塊土地內部。"""
+    parts = getattr(geometry, "geoms", [geometry])
+    point = max(parts, key=lambda p: p.area).representative_point()
+    return [round(point.x, 5), round(point.y, 5)]
+
+
+def write_topology(filename: str, **layers: gpd.GeoDataFrame) -> None:
     import topojson
 
+    topology = topojson.Topology(
+        list(layers.values()), object_name=list(layers), prequantize=1_000_000
+    )
+    data = json.loads(topology.to_json())
+    for collection in data["objects"].values():
+        for geometry in collection["geometries"]:
+            geometry.pop("id", None)
+            geometry.pop("bbox", None)
+    write_json(filename, data)
+
+
+def build_boundaries() -> None:
     print("行政區界")
-    towns = load_towns()
+    villages = fetch_layer(
+        "villages",
+        lambda p: download_emall("村(里)界(TWD97經緯度)", p),
+        r"VILLAGE.*\.shp$",
+    )
+    towns = load_towns().set_index("TOWNCODE")
     counties = fetch_layer(
         "counties",
         lambda p: download_emall("直轄市、縣市界線(TWD97經緯度)", p),
         r"COUNTY_MOI_\d+\.shp$",
-    )
-    if len(towns) != 368 or len(counties) != 22:
+    ).set_index("COUNTYCODE")
+    if len(towns) != 368 or len(counties) != 22 or set(villages.TOWNCODE) != set(towns.index):
         raise RuntimeError(f"筆數異常：{len(towns)} 鄉鎮市區、{len(counties)} 縣市")
 
-    def label_point(geometry):
-        """標籤放在最大的一塊土地內部。"""
-        parts = getattr(geometry, "geoms", [geometry])
-        point = max(parts, key=lambda p: p.area).representative_point()
-        return [round(point.x, 5), round(point.y, 5)]
+    # 先簡化村里界，再逐級合併成鄉鎮市區與縣市，三個層級的界線才會完全重合
+    pieces = gpd.GeoDataFrame(
+        {"town": villages.TOWNCODE, "county": villages.COUNTYCODE},
+        geometry=shapely.coverage_simplify(villages.geometry.values, 0.00025),  # 約 25 公尺
+        crs=WGS84,
+    )
+    merged = pieces.dissolve("town", aggfunc="first")
+
+    # 「未編定村里」多為離島礁岩與河口，屬於鄉鎮市區的範圍但不是可以塗色的村里
+    named = villages.VILLNAME.notna()
+    village_rows = gpd.GeoDataFrame(
+        {"code": villages.VILLCODE[named], "name": villages.VILLNAME[named]},
+        geometry=pieces.geometry[named],
+        crs=WGS84,
+    ).sort_values("code", ignore_index=True)
+    if not village_rows.code.str.fullmatch(r"\d{11}").all() or villages[named].duplicated(
+        ["TOWNCODE", "VILLNAME"]
+    ).any():
+        raise RuntimeError("村里代碼或名稱不符合前端的假設")
+    village_rows["label"] = village_rows.geometry.map(label_point)
+    totals = villages[named].groupby("TOWNCODE").size()
 
     town_rows = gpd.GeoDataFrame(
         {
-            "code": towns.TOWNCODE,
-            "name": towns.TOWNNAME,
-            "en": towns.TOWNENG,
-            "county": towns.COUNTYCODE,
-            "label": towns.geometry.map(label_point),
-        },
-        geometry=towns.geometry.make_valid(),
-        crs=WGS84,
-    ).sort_values("code", ignore_index=True)
-
-    # 縣市界由鄉鎮市區界合併而成，兩個層級簡化後的界線才會完全重合
-    names = counties.set_index("COUNTYCODE")
-    merged = town_rows.dissolve("county")
-    county_rows = gpd.GeoDataFrame(
-        {
             "code": merged.index,
-            "name": names.COUNTYNAME.reindex(merged.index).values,
-            "en": names.COUNTYENG.reindex(merged.index).values,
+            "name": towns.TOWNNAME.reindex(merged.index).values,
+            "en": towns.TOWNENG.reindex(merged.index).values,
+            "county": merged.county.values,
+            "villages": totals.reindex(merged.index).values,
             "label": merged.geometry.map(label_point).values,
         },
         geometry=merged.geometry.values,
         crs=WGS84,
     )
-
-    topology = topojson.Topology(
-        [town_rows, county_rows],
-        object_name=["towns", "counties"],
-        prequantize=False,
-        shared_coords=False,
+    merged = town_rows[["county", "geometry"]].dissolve("county")
+    county_rows = gpd.GeoDataFrame(
+        {
+            "code": merged.index,
+            "name": counties.COUNTYNAME.reindex(merged.index).values,
+            "en": counties.COUNTYENG.reindex(merged.index).values,
+            "label": merged.geometry.map(label_point).values,
+        },
+        geometry=merged.geometry.values,
+        crs=WGS84,
     )
-    topology = topology.toposimplify(0.00025, prevent_oversimplify=True)  # 約 25 公尺
-    data = json.loads(topology.topoquantize(1_000_000).to_json())
-    for collection in data["objects"].values():
-        for geometry in collection["geometries"]:
-            geometry.pop("id", None)
-            geometry.pop("bbox", None)
-    write_json("boundaries.json", data)
+    print(f"  {len(village_rows)} 個村里")
+    write_topology("boundaries.json", towns=town_rows, counties=county_rows)
+    # 村里另存一檔，前端在背景載入，不拖慢首次顯示
+    write_topology("villages.json", villages=village_rows)
 
 
 # --------------------------------------------------------------------------
@@ -317,6 +348,96 @@ def build_rail() -> None:
     print(f"  {len(lines)} 條路線、{len(stations)} 個車站")
     write_json("rail-lines.json", {"type": "FeatureCollection", "features": lines})
     write_json("rail-stations.json", {"type": "FeatureCollection", "features": stations})
+
+
+# --------------------------------------------------------------------------
+# 高速公路與交流道
+# --------------------------------------------------------------------------
+
+FREEWAY_BUREAU = "https://www.freeway.gov.tw/Upload/DownloadFiles/"
+INTERCHANGES = {  # data.gov.tw/dataset/166496
+    "國1": ["國道1號(平面)_095217.csv", "國道1號(高架)_435259.csv"],
+    "國2": ["國道2號_554336.csv"],
+    "國2甲": ["國道2甲_562622.csv"],
+    "國3": ["國道3號_571285.csv"],
+    "國3甲": ["國道3甲_575610.csv"],
+    "國4": ["國道4號_112696.csv"],
+    "國5": ["國道5號_120055.csv"],
+    "國6": ["國道6號_160056.csv"],
+    "國8": ["國道8號_164410.csv"],
+    "國10": ["國道10號_172464.csv"],
+}
+
+
+# 來源檔的「潭子系統」誤用了潭子交流道的座標；正確位置讀自國土測繪中心底圖
+INTERCHANGE_FIXES = {"潭子系統交流道": (120.7163, 24.2010)}
+
+
+def load_interchanges() -> gpd.GeoDataFrame:
+    rows = []
+    for road, files in INTERCHANGES.items():
+        for file in files:
+            path = CACHE / file
+            if not path.exists():
+                download_url(FREEWAY_BUREAU + file, path)
+            raw = path.read_bytes()
+            try:
+                text = raw.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                text = raw.decode("cp950")
+            for name, km, lng, lat in list(csv.reader(text.splitlines()))[1:]:
+                # 高架段的起訖點是與平面段的銜接處，不能進出
+                if "高架道路" in name or ("高架" in file and name.endswith("端")):
+                    continue
+                name = {"潭子": "潭子交流道", "潭子系統": "潭子系統交流道"}.get(name, name)
+                lng, lat = INTERCHANGE_FIXES.get(name, (float(lng), float(lat)))
+                rows.append((road, name, int(km.removeprefix("高架")), lng, lat))
+    table = pd.DataFrame(rows, columns=["road", "name", "km", "lng", "lat"])
+    return gpd.GeoDataFrame(
+        table, geometry=gpd.points_from_xy(table.lng, table.lat), crs=WGS84
+    ).to_crs(TWD97_TM2)
+
+
+def build_freeways() -> None:
+    print("高速公路")
+    roads = fetch_layer("roads", lambda p: download_emall("國道及省道", p))
+    roads = roads[roads.ROADCLASS1 == "HW"].assign(name=lambda d: d.ROADNUM)
+    if set(roads.name) != set(INTERCHANGES):
+        raise RuntimeError(f"國道編號與交流道清單不符：{set(roads.name) ^ set(INTERCHANGES)}")
+    lines = line_features(roads, "freeway")
+
+    points = load_interchanges()
+    shapes = roads.dissolve("name").geometry
+    offset = [shapes[p.road].distance(p.geometry) for p in points.itertuples()]
+    if max(offset) > 1000:  # 端點常標在銜接的平面道路上，略有偏離是正常的
+        raise RuntimeError(f"交流道離國道太遠：{points.name[np.argmax(offset)]}")
+
+    # 系統交流道在每條國道的清單裡各有一筆，合併為一點
+    groups: list[dict] = []
+    for row in points.rename(columns={"name": "name_"}).itertuples():
+        exit_ = f"{row.road} {row.km}K"
+        for group in groups:
+            if group["name"] == row.name_ and group["points"][0].distance(row.geometry) < 2000:
+                group["points"].append(row.geometry)
+                if exit_ not in group["exits"]:
+                    group["exits"].append(exit_)
+                break
+        else:
+            groups.append({"name": row.name_, "points": [row.geometry], "exits": [exit_]})
+    centers = gpd.GeoSeries(
+        [shapely.MultiPoint(g["points"]).centroid for g in groups], crs=TWD97_TM2
+    ).to_crs(WGS84)
+    features = [
+        {
+            "type": "Feature",
+            "properties": {"name": g["name"], "exits": "、".join(g["exits"])},
+            "geometry": {"type": "Point", "coordinates": [round(p.x, 5), round(p.y, 5)]},
+        }
+        for g, p in zip(groups, centers)
+    ]
+    print(f"  {len(lines)} 條國道、{len(features)} 個交流道")
+    write_json("freeway-lines.json", {"type": "FeatureCollection", "features": lines})
+    write_json("interchanges.json", {"type": "FeatureCollection", "features": features})
 
 
 # --------------------------------------------------------------------------
@@ -558,7 +679,12 @@ def build_peaks() -> None:
     write_json("peaks.json", {"type": "FeatureCollection", "features": features})
 
 
-STEPS = {"boundaries": build_boundaries, "rail": build_rail, "peaks": build_peaks}
+STEPS = {
+    "boundaries": build_boundaries,
+    "rail": build_rail,
+    "freeways": build_freeways,
+    "peaks": build_peaks,
+}
 
 if __name__ == "__main__":
     chosen = sys.argv[1:] or list(STEPS)
