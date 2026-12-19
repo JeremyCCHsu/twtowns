@@ -35,7 +35,10 @@ const HISTORY_LIMIT = 100;
 
 const samePlace = (a, b) => Math.abs(a.lng - b.lng) < 1e-4 && Math.abs(a.lat - b.lat) < 1e-4;
 
-export function createStore(regions) {
+/**
+ * shared 是別人分享的 { entries, pins }：只供檢視，不讀寫自己的紀錄，所有更動都會被忽略。
+ */
+export function createStore(regions, shared = null) {
   /**
    * 地區代碼 → 顏色 id。縣市、鄉鎮市區、村里共用一張表。
    * 鄉鎮市區有顏色代表「整區塗滿」，也就是底下每個沒有另外記錄的村里都是這個顏色。
@@ -74,7 +77,9 @@ export function createStore(regions) {
   }
 
   try {
-    setVisited(accept(Object.entries(JSON.parse(localStorage.getItem(KEY) ?? '{}'))));
+    setVisited(
+      accept(shared?.entries ?? Object.entries(JSON.parse(localStorage.getItem(KEY) ?? '{}'))),
+    );
   } catch (error) {
     console.warn('無法讀取先前的紀錄', error);
   }
@@ -85,12 +90,13 @@ export function createStore(regions) {
       .map(({ name, lng, lat }) => ({ id: nextPinId++, name: String(name || '地標'), lng, lat }));
 
   try {
-    pins = acceptPins(JSON.parse(localStorage.getItem(PINS_KEY) ?? '[]'));
+    pins = acceptPins(shared?.pins ?? JSON.parse(localStorage.getItem(PINS_KEY) ?? '[]'));
   } catch (error) {
     console.warn('無法讀取先前的地標', error);
   }
 
   function commit(nextVisited, nextPins = pins, remember = true) {
+    if (shared) return;
     if (remember) {
       history.push([visited, pins]);
       if (history.length > HISTORY_LIMIT) history.shift();

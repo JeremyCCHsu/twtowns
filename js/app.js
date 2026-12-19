@@ -6,6 +6,8 @@ import {
 import { createMap } from './map.js';
 import { loadPlaces, parseLocation, searchOnline, searchPlaces } from './places.js';
 import { loadRegions } from './regions.js';
+import { drawShareImage } from './share-image.js';
+import { readShared, shareTitle, shareUrl } from './share.js';
 import { COLORS, createStore, parseColor, toHex } from './store.js';
 import { fromYaml, toYaml } from './yaml-io.js';
 
@@ -52,8 +54,13 @@ const paintColor = () => settings.palette[settings.slot];
 
 const browsing = () => settings.mode === 'browse';
 
+/** 網址帶有分享內容時為 { name, level, entries, pins }，整個頁面只供檢視。 */
+let shared = null;
+const IMPORT_KEY = 'tw368.import'; // 從分享頁按「匯入」時，帶回自己的地圖用
+
 function saveSetting(key, value) {
   settings[key] = value;
+  if (shared) return; // 看別人的地圖時不改動自己的偏好
   try {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
   } catch { /* 無法儲存時仍可使用 */ }
@@ -74,10 +81,27 @@ const LEVEL_HINTS = {
 };
 const TOWN_ONLY_HINT = '點鄉鎮市區上色，再點一次清除'; // 關閉村里時
 const BROWSE_HINT = '點一下看代表景點，再點一次上色或取消';
+const SHARED_HINT = '點一下看代表景點';
 
 async function start() {
+  let brokenLink = false;
+  try {
+    shared = await readShared();
+  } catch (error) {
+    console.error(error);
+    brokenLink = true;
+  }
+  if (shared) {
+    Object.assign(settings, {
+      mode: 'browse',
+      level: shared.level,
+      villages: shared.level === 'village',
+      pins: true,
+    });
+  }
+
   const regions = await loadRegions();
-  const store = createStore(regions);
+  const store = createStore(regions, shared);
   let selected = null;
   let expanded = null; // 選取的鄉鎮市區夠大時，會展開成可逐里點選
   let villagesShown = false;
@@ -121,7 +145,7 @@ async function start() {
   }
 
   function renderHint() {
-    if (browsing()) $('hint').textContent = BROWSE_HINT;
+    if (browsing()) $('hint').textContent = shared ? SHARED_HINT : BROWSE_HINT;
     else if (settings.level === 'town' && !settings.villages) $('hint').textContent = TOWN_ONLY_HINT;
     else $('hint').textContent = LEVEL_HINTS[expanded ? 'village' : settings.level];
   }
@@ -132,6 +156,7 @@ async function start() {
       browse(region);
       return;
     }
+    if (shared) return;
     const { count, total } = store.status(region);
     if (region.level === 'town' && count > 0 && count < total) {
       // 不覆蓋也不清掉逐里的紀錄；觸控裝置沒有快捷鍵可用
@@ -230,7 +255,7 @@ async function start() {
     if (!pin) return;
     select(null);
     openPin = id;
-    const content = pinContent(pin, regions.townAt(pin.lng, pin.lat), {
+    const content = pinContent(pin, regions.townAt(pin.lng, pin.lat), shared ? undefined : {
       onRename: (name) => store.renamePin(id, name),
       onRemove: () => {
         store.removePin(id);
@@ -535,7 +560,7 @@ async function start() {
     options = [];
     if (!query) return closeResults();
 
-    const location = parseLocation(query);
+    const location = shared ? null : parseLocation(query); // 看別人的地圖時不能加地標
     if (location?.error) {
       addRow('empty', location.error);
       addRow('heading', '在 Google 地圖對地點按右鍵，點選最上方的座標即可複製');
@@ -556,12 +581,13 @@ async function start() {
           node.append(dot);
         }
       }
-      const found = searchPlaces(places, query);
+      const found = shared ? [] : searchPlaces(places, query);
       if (found.length) {
         addRow('heading', '加入地標');
         found.forEach(addPlace);
       }
-      renderOnline(query);
+      if (!shared) renderOnline(query);
+      else if (!options.length) addRow('empty', '找不到符合的地名');
     }
 
     list.hidden = false;
@@ -683,6 +709,7 @@ async function start() {
   document.addEventListener('keydown', (event) => {
     if (event.ctrlKey || event.metaKey || event.altKey || event.repeat || event.isComposing) return;
     if (document.querySelector('dialog[open]')) return;
+    if (shared && event.code !== 'KeyF') return;
     if (event.target.matches('input[type="text"], input[type="search"], textarea, select')) return;
     // 使用注音等輸入法時 key 不是英文字母，改看實體按鍵
     const key = /^[a-z]$/i.test(event.key) ? event.key.toLowerCase() : event.code.replace('Key', '').toLowerCase();
@@ -725,18 +752,22 @@ async function start() {
       toast(error.message, 6000);
       return;
     }
-    const { entries, pins, problems } = result;
+    confirmImport(`「${file.name}」`, result);
+  });
+
+  /** 說明內容，並讓使用者選擇取代或合併。 */
+  function confirmImport(source, { entries, pins, problems = [] }) {
     if (!entries.length && !pins.length) {
-      toast(problems[0] ?? '檔案裡沒有任何足跡。', 6000);
+      toast(problems[0] ?? '裡面沒有任何足跡。', 6000);
       return;
     }
-    const amount = (level) =>
-      entries.filter(([code]) => regions.byCode.get(code).level === level).length;
-    const parts = [['village', '村里'], ['town', '鄉鎮市區'], ['county', '縣市']]
-      .filter(([level]) => amount(level))
-      .map(([level, name]) => `${amount(level)} 個${name}`);
+    // 縣市 5 碼、鄉鎮市區 8 碼、村里 11 碼
+    const amount = (digits) => entries.filter(([code]) => code.length === digits).length;
+    const parts = [[11, '村里'], [8, '鄉鎮市區'], [5, '縣市']]
+      .filter(([digits]) => amount(digits))
+      .map(([digits, name]) => `${amount(digits)} 個${name}`);
     if (pins.length) parts.push(`${pins.length} 個地標`);
-    $('import-summary').textContent = `「${file.name}」裡有 ${parts.join('、')}。`;
+    $('import-summary').textContent = `${source}裡有 ${parts.join('、')}。`;
     $('import-problems').hidden = !problems.length;
     $('import-problems').open = false;
     $('import-problems').querySelector('summary').textContent = `${problems.length} 個項目需要留意`;
@@ -753,12 +784,145 @@ async function start() {
       else return;
       toast('已匯入，按「復原」可還原。');
     }, { once: true });
-  });
+  }
 
   $('clear').addEventListener('click', () => {
     store.replace([]);
     toast('已全部清除，按「復原」可還原。');
   });
+
+  // ---- 分享 ----
+
+  let shareLink = null; // 目前選項對應的連結（Promise）
+  let shareImage = null; // 目前預覽的圖片
+  let imageTimer;
+
+  const shareFailed = (error) => {
+    console.error(error);
+    toast('無法產生分享內容，請更新瀏覽器後再試一次。', 6000);
+  };
+
+  /** 選項一改就換掉連結；複製與傳送都等這個結果，不會送出舊的選項（例如已取消的地標）。 */
+  function updateShareLink() {
+    const link = shareUrl({
+      entries: store.entries(),
+      pins: $('share-pins').checked ? store.pins : [],
+      level: settings.level,
+      name: $('share-name').value.trim(),
+    });
+    shareLink = link;
+    $('share-url').value = '';
+    link.then((url) => {
+      if (link !== shareLink) return;
+      $('share-url').value = url;
+      $('share-long').hidden = url.length < 4000;
+    }, shareFailed);
+  }
+
+  /** 圖片畫起來比較久，等輸入停下來再畫。 */
+  function updateShareImage(delay = 0) {
+    clearTimeout(imageTimer);
+    shareImage = null;
+    $('share-image').disabled = true;
+    const timer = setTimeout(async () => {
+      try {
+        const title = shareTitle($('share-name').value.trim());
+        const image = await drawShareImage({ regions, store, level: settings.level, title });
+        if (timer !== imageTimer) return; // 畫的期間又改了名字
+        shareImage = image;
+        $('share-image').disabled = false;
+        URL.revokeObjectURL($('share-preview').src);
+        $('share-preview').src = URL.createObjectURL(image);
+      } catch (error) {
+        shareFailed(error);
+      }
+    }, delay);
+    imageTimer = timer;
+  }
+
+  $('share').addEventListener('click', () => {
+    $('share-pins').checked = false; // 地標可能包含住家等私人位置，每次都要主動勾選
+    $('share-pins-row').hidden = !store.pins.length;
+    $('share-pins-label').textContent = `連結包含我的地標（${store.pins.length} 個）`;
+    $('share-name').value = settings.shareName ?? '';
+    $('share-native').hidden = !navigator.share;
+    $('share-dialog').showModal();
+    updateShareLink();
+    updateShareImage();
+  });
+  $('share-name').addEventListener('input', () => {
+    saveSetting('shareName', $('share-name').value.trim());
+    updateShareLink();
+    updateShareImage(350);
+  });
+  $('share-pins').addEventListener('change', updateShareLink);
+  $('share-url').addEventListener('focus', () => $('share-url').select());
+
+  $('share-copy').addEventListener('click', async () => {
+    await shareLink;
+    try {
+      await navigator.clipboard.writeText($('share-url').value);
+    } catch {
+      $('share-url').select();
+      document.execCommand('copy'); // 非 HTTPS 時沒有 clipboard 可用
+    }
+    $('share-copy').textContent = '已複製';
+    setTimeout(() => { $('share-copy').textContent = '複製連結'; }, 1800);
+  });
+
+  const ignoreCancel = (error) => {
+    if (error.name !== 'AbortError') console.error(error);
+  };
+  $('share-native').addEventListener('click', async () => {
+    const url = await shareLink;
+    navigator.share({ title: shareTitle(settings.shareName), url }).catch(ignoreCancel);
+  });
+  $('share-image').addEventListener('click', () => {
+    if (!shareImage) return;
+    const file = new File([shareImage], 'taiwan-368.png', { type: 'image/png' });
+    // 手機走系統的分享選單，才能存到相簿或直接傳給朋友
+    if (matchMedia('(hover: none)').matches && navigator.canShare?.({ files: [file] })) {
+      navigator.share({ files: [file] }).catch(ignoreCancel);
+      return;
+    }
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(file);
+    link.download = file.name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 10_000);
+  });
+
+  /** 檢視別人的足跡：說明來源，並提供回到自己地圖或匯入的方式。 */
+  function setUpShared() {
+    document.body.classList.add('shared');
+    $('shared').hidden = false;
+    $('shared-title').textContent = shared.name ? shareTitle(shared.name) : '朋友分享的臺灣足跡';
+    document.title = $('shared-title').textContent;
+    const mine = localStorage.getItem('tw368.visited') ?? '{}';
+    $('shared-exit').textContent = mine === '{}' ? '開始記錄我的足跡' : '回到我的地圖';
+    const leave = () => {
+      history.replaceState(null, '', location.pathname);
+      location.reload();
+    };
+    $('shared-exit').addEventListener('click', leave);
+    $('shared-import').addEventListener('click', () => {
+      sessionStorage.setItem(
+        IMPORT_KEY,
+        JSON.stringify({ entries: store.entries(), pins: store.pins }),
+      );
+      leave();
+    });
+  }
+
+  /** 從分享頁按了「匯入」回到自己的地圖後，接著詢問取代或合併。 */
+  function finishSharedImport() {
+    const pending = sessionStorage.getItem(IMPORT_KEY);
+    sessionStorage.removeItem(IMPORT_KEY);
+    if (pending) confirmImport('分享的足跡', JSON.parse(pending));
+  }
+
+  // 頁面開著時貼上分享連結，只有 # 後面改變，不會自動重新載入
+  addEventListener('hashchange', () => location.reload());
 
   // ---- 畫面同步 ----
 
@@ -773,6 +937,7 @@ async function start() {
     $('undo').disabled = !store.canUndo;
     $('clear').disabled = store.isEmpty;
     $('export').disabled = store.isEmpty;
+    $('share').disabled = !store.entries().length;
     view.setPins(store.pins);
     if (openPin && !store.pins.some((pin) => pin.id === openPin)) select(null);
     renderCard();
@@ -785,6 +950,9 @@ async function start() {
   setVillages(Boolean(settings.villages));
   view.setBasemap($('basemap').value);
   render();
+  if (shared) setUpShared();
+  else finishSharedImport();
+  if (brokenLink) toast('分享連結不完整或已損毀，這裡顯示的是你自己的地圖。', 8000);
   window.tw368 = { view, store, regions };
 }
 

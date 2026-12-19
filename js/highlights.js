@@ -111,10 +111,22 @@ export function emptyContent(region) {
   return root;
 }
 
-/** 使用者地標的卡片：可以改名、移除。 */
-export function pinContent(pin, town, { onRename, onRemove }) {
+/** 使用者地標的卡片：可以改名、移除；別人分享的地標沒有傳入動作，只供檢視。 */
+export function pinContent(pin, town, { onRename, onRemove } = {}) {
   const root = element('article', 'highlight');
   const body = element('div');
+  if (!onRename) {
+    const url = `https://www.google.com/maps/search/?api=1&query=${pin.lat},${pin.lng}`;
+    body.append(
+      element('p', 'place', town ? placeName(town) : '海上'),
+      element('h2', '', pin.name),
+      element('p', 'intro'),
+      link(url, '在 Google 地圖開啟'),
+    );
+    root.append(body);
+    return root;
+  }
+
   const name = element('input', 'pin-name');
   Object.assign(name, { type: 'text', value: pin.name, maxLength: 60 });
   name.setAttribute('aria-label', '地標名稱');

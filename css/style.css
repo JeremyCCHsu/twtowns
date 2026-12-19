@@ -289,6 +289,28 @@ kbd { display: inline-block; min-width: 18px; padding: 0 4px; border: 1px solid 
   box-shadow: var(--shadow);
 }
 
+#share { width: 100%; margin-top: 18px; }
+#share + .files { margin-top: 8px; padding-top: 0; border-top: 0; }
+#share:disabled { border-color: transparent; }
+
+/* 檢視別人分享的足跡：隱藏所有會更動紀錄的控制項 */
+.shared .modes, .shared .palette, .shared .shortcuts, .shared .files, .shared #share, .shared .own { display: none; }
+#shared { margin-top: 14px; padding: 12px 14px; border-radius: var(--radius); background: var(--surface-sunk); }
+#shared h2 { font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+#shared p { color: var(--ink-soft); font-size: 13px; }
+#shared div { display: flex; gap: 8px; margin-top: 10px; }
+#shared .primary { flex: 1; }
+
+#share-dialog { max-height: calc(100dvh - 32px); overflow-y: auto; }
+#share-preview { display: block; width: auto; height: min(42dvh, 400px); aspect-ratio: 4 / 5; margin: 0 auto 14px; border-radius: 8px; background: var(--sea); }
+.field { display: flex; align-items: center; gap: 10px; }
+.field span { color: var(--ink-soft); font-size: 13px; white-space: nowrap; }
+.field input, .share-link input { flex: 1; min-width: 0; height: 38px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; font-size: 16px; }
+.check { display: flex; align-items: center; gap: 8px; min-height: 38px; margin-top: 4px; cursor: pointer; }
+.check input { width: 17px; height: 17px; margin: 0; accent-color: var(--accent); }
+.share-link { display: flex; gap: 8px; margin-top: 10px; }
+.share-link input { color: var(--ink-soft); font-size: 13px; }
+
 dialog { width: min(420px, calc(100vw - 32px)); padding: 22px; border: 0; border-radius: 14px; background: var(--surface); color: var(--ink); box-shadow: var(--shadow); }
 dialog::backdrop { background: rgb(23 48 58 / 0.35); }
 dialog h2 { margin-bottom: 8px; font-size: 18px; }
@@ -325,6 +347,7 @@ dialog form { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8p
   #panel .modes { height: 38px; margin-top: 8px; }
   .hint { display: none; }
   .shortcuts, .browsing .palette { display: none; }
+  #shared { margin-top: 8px; }
   .browsing .hint { display: block; margin: 8px 0 2px; }
   .swatch, #add-color { width: 42px; height: 44px; }
   .swatch i, #add-color span { width: 28px; height: 28px; }

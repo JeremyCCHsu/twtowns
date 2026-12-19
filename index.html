@@ -5,6 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>臺灣 368 足跡地圖</title>
   <meta name="description" content="把去過的鄉鎮市區塗上顏色。圖資來源為內政部國土測繪中心。">
+  <meta property="og:title" content="臺灣 368 足跡地圖">
+  <meta property="og:description" content="把去過的鄉鎮市區塗上顏色，看看走過多少地方。">
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="zh_TW">
   <meta name="theme-color" content="#cfe0e6">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path d='M20 2c3 2 4 5 3 9-1 5-3 11-7 18-1 1-2 1-2-1-1-3-5-6-5-11C9 11 14 3 20 2z' fill='%232f8f4e'/></svg>">
   <link rel="stylesheet" href="vendor/maplibre-gl/maplibre-gl.css">
@@ -56,6 +60,15 @@
       </button>
     </header>
 
+    <section id="shared" hidden>
+      <h2 id="shared-title"></h2>
+      <p>你正在看分享的足跡，不會影響自己的紀錄。</p>
+      <div>
+        <button id="shared-exit" class="button primary" type="button"></button>
+        <button id="shared-import" class="button" type="button">匯入</button>
+      </div>
+    </section>
+
     <fieldset class="segmented modes">
       <legend class="sr-only">模式</legend>
       <label><input type="radio" name="mode" value="paint"><span>上色</span></label>
@@ -90,13 +103,14 @@
         </select>
       </label>
 
+      <button id="share" class="button primary" type="button">分享我的足跡</button>
       <div class="files">
         <button id="export" class="button" type="button">匯出 YAML</button>
         <button id="import" class="button" type="button">匯入</button>
         <button id="clear" class="button quiet" type="button">全部清除</button>
         <input id="file" type="file" accept=".yaml,.yml,.json,application/yaml,text/yaml,text/plain" hidden>
       </div>
-      <p class="note">紀錄只存在這個瀏覽器裡，換裝置或清除瀏覽資料前請先匯出。</p>
+      <p class="note own">紀錄只存在這個瀏覽器裡，換裝置或清除瀏覽資料前請先匯出。</p>
       <p class="note">圖資：<a href="https://www.nlsc.gov.tw/" target="_blank" rel="noopener">內政部國土測繪中心</a>、內政部國家公園署、交通部高速公路局、交通部觀光署、文化部文化資產局；線上搜尋 © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> 貢獻者</p>
     </div>
   </aside>
@@ -112,6 +126,27 @@
       <button class="button quiet" value="cancel">取消</button>
       <button class="button" value="merge">合併到現有紀錄</button>
       <button class="button primary" value="replace">取代現有紀錄</button>
+    </form>
+  </dialog>
+
+  <dialog id="share-dialog" aria-labelledby="share-heading">
+    <h2 id="share-heading">分享我的足跡</h2>
+    <img id="share-preview" alt="足跡圖片預覽" width="1080" height="1350">
+    <label class="field">
+      <span>名字（選填）</span>
+      <input id="share-name" type="text" maxlength="20" placeholder="會顯示在標題上" autocomplete="off">
+    </label>
+    <label id="share-pins-row" class="check"><input id="share-pins" type="checkbox"><span id="share-pins-label"></span></label>
+    <div class="share-link">
+      <input id="share-url" type="text" readonly aria-label="分享連結">
+      <button id="share-copy" class="button" type="button">複製連結</button>
+    </div>
+    <p class="note">拿到連結的人都看得到這份足跡。之後再上色不會更新，需要重新分享。</p>
+    <p id="share-long" class="note" hidden>這個連結比較長，有些通訊軟體可能會截斷，可以改傳圖片。</p>
+    <form method="dialog">
+      <button class="button quiet" value="close">關閉</button>
+      <button id="share-image" class="button" type="button">儲存圖片</button>
+      <button id="share-native" class="button primary" type="button" hidden>傳送連結</button>
     </form>
   </dialog>
 
