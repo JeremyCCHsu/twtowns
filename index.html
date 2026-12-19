@@ -56,8 +56,14 @@
       </button>
     </header>
 
+    <fieldset class="segmented modes">
+      <legend class="sr-only">模式</legend>
+      <label><input type="radio" name="mode" value="paint"><span>上色</span></label>
+      <label><input type="radio" name="mode" value="browse"><span>瀏覽景點</span></label>
+    </fieldset>
+    <p id="hint" class="hint"></p>
     <fieldset class="palette">
-      <legend id="hint"></legend>
+      <legend class="sr-only">顏色</legend>
       <div id="swatches"></div>
       <button id="undo" class="button quiet" type="button" disabled>復原</button>
     </fieldset>
@@ -89,7 +95,7 @@
         <input id="file" type="file" accept=".yaml,.yml,.json,application/yaml,text/yaml,text/plain" hidden>
       </div>
       <p class="note">紀錄只存在這個瀏覽器裡，換裝置或清除瀏覽資料前請先匯出。</p>
-      <p class="note">圖資：<a href="https://www.nlsc.gov.tw/" target="_blank" rel="noopener">內政部國土測繪中心</a>、內政部國家公園署、交通部高速公路局</p>
+      <p class="note">圖資：<a href="https://www.nlsc.gov.tw/" target="_blank" rel="noopener">內政部國土測繪中心</a>、內政部國家公園署、交通部高速公路局、交通部觀光署</p>
     </div>
   </aside>
 

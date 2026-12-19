@@ -1,5 +1,6 @@
 // 介面：把側欄、搜尋、檔案操作接到地圖與紀錄上。
 
+import { highlightContent, loadHighlights } from './highlights.js';
 import { createMap } from './map.js';
 import { loadRegions } from './regions.js';
 import { COLORS, HEX, createStore } from './store.js';
@@ -7,10 +8,11 @@ import { fromYaml, toYaml } from './yaml-io.js';
 
 const $ = (id) => document.getElementById(id);
 
-// ---- 偏好設定（顏色、行政等級、圖層） ----
+// ---- 偏好設定（模式、顏色、行政等級、圖層） ----
 
 const SETTINGS_KEY = 'tw368.settings';
 const settings = {
+  mode: 'paint',
   color: COLORS[0].id,
   level: 'town',
   basemap: 'none',
@@ -24,6 +26,8 @@ try {
   Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}'));
 } catch { /* 設定損毀時使用預設值 */ }
 if (!HEX[settings.color]) settings.color = COLORS[0].id;
+
+const browsing = () => settings.mode === 'browse';
 
 function saveSetting(key, value) {
   settings[key] = value;
@@ -45,6 +49,7 @@ const LEVEL_HINTS = {
   town: '點一下整區上色；放大後可逐里點選',
   village: '點村里上色，再點一次清除',
 };
+const BROWSE_HINT = '點鄉鎮市區，看當地的代表景點或小吃';
 
 async function start() {
   const regions = await loadRegions();
@@ -55,7 +60,8 @@ async function start() {
 
   const view = await createMap(regions, {
     onPick(region) {
-      if (region.level === 'town') {
+      if (browsing()) browse(region);
+      else if (region.level === 'town') {
         pickTown(region);
       } else {
         store.toggle(region, settings.color);
@@ -74,9 +80,52 @@ async function start() {
     },
   });
 
+  // ---- 模式 ----
+
+  function setMode(mode) {
+    saveSetting('mode', mode);
+    document.querySelector(`input[name="mode"][value="${mode}"]`).checked = true;
+    document.body.classList.toggle('browsing', browsing());
+    select(null);
+    renderHint();
+    if (browsing()) loadHighlights().catch(() => {}); // 先載入；失敗時等點選再提示
+  }
+  for (const radio of document.querySelectorAll('input[name="mode"]')) {
+    radio.addEventListener('change', () => setMode(radio.value));
+  }
+
+  function renderHint() {
+    $('hint').textContent = browsing() ? BROWSE_HINT : LEVEL_HINTS[expanded ? 'village' : settings.level];
+  }
+
+  /** 瀏覽模式：不改動紀錄。村里以所屬的鄉鎮市區為準，縣市只顯示進度。 */
+  async function browse(region, zoom = false) {
+    const town = region.level === 'village' ? region.parent : region;
+    select(town);
+    if (town.level === 'county') {
+      if (zoom) view.flyTo(town);
+      return;
+    }
+    let highlights;
+    try {
+      highlights = await loadHighlights();
+    } catch (error) {
+      console.error(error);
+      toast('景點資料載入失敗，請檢查網路後再試一次。', 6000);
+      return;
+    }
+    if (selected !== town || !browsing()) return; // 等待期間已改選別處
+    const highlight = highlights.get(town.code);
+    view.showHighlight(highlight, highlightContent(town, highlight), {
+      zoomTo: zoom ? town : null,
+      onClose: () => select(null),
+    });
+  }
+
   // ---- 選取的地區 ----
 
   function select(region) {
+    view.hideHighlight();
     selected = region;
     view.select(region);
     syncExpanded();
@@ -84,8 +133,9 @@ async function start() {
   }
 
   function renderCard() {
-    $('card').hidden = !selected;
-    if (!selected) return;
+    // 瀏覽模式的鄉鎮市區由地圖上的簡介卡呈現
+    $('card').hidden = !selected || (browsing() && selected.level === 'town');
+    if ($('card').hidden) return;
     const { level, name, parent } = selected;
     const { count, total } = store.status(selected);
     $('card-name').textContent = name;
@@ -97,6 +147,7 @@ async function start() {
     const whole = level === 'town' ? `整${name.at(-1)}` : ''; // 整區、整鄉、整鎮、整市
     $('card-paint').textContent = isPainted(selected) ? `清除${whole}` : `${whole}上色`;
     $('card-paint').classList.toggle('primary', !isPainted(selected));
+    $('card-paint').hidden = browsing();
     $('card-zoom').hidden = level !== 'town' || expanded === selected;
   }
 
@@ -162,12 +213,12 @@ async function start() {
   /** 選取的鄉鎮市區在畫面上夠大就展開村里，縮小後收合。 */
   function syncExpanded() {
     if (settings.level !== 'town') return;
-    const fits = selected?.level === 'town' && view.fillsView(selected);
+    const fits = !browsing() && selected?.level === 'town' && view.fillsView(selected);
     if (fits) needVillages();
     const next = fits && villagesShown ? selected : null;
     if (next === expanded) return;
     expanded = next;
-    $('hint').textContent = LEVEL_HINTS[expanded ? 'village' : 'town'];
+    renderHint();
     view.setLevel('town', expanded);
     view.paint(store);
     renderCard();
@@ -176,8 +227,8 @@ async function start() {
   function setLevel(level) {
     saveSetting('level', level);
     document.querySelector(`input[name="level"][value="${level}"]`).checked = true;
-    $('hint').textContent = LEVEL_HINTS[level];
     expanded = null;
+    renderHint();
     view.setLevel(level);
     view.paint(store);
     select(null);
@@ -298,6 +349,10 @@ async function start() {
     closeResults();
     input.blur();
     setLevel(region.level);
+    if (browsing()) {
+      browse(region, true);
+      return;
+    }
     select(region);
     view.flyTo(region);
   }
@@ -402,6 +457,7 @@ async function start() {
 
   store.onChange(render);
   $('village-total').textContent = `/ ${regions.villageTotal.toLocaleString()} 村里`;
+  setMode(browsing() ? 'browse' : 'paint');
   setLevel(LEVEL_HINTS[settings.level] ? settings.level : 'town');
   view.setBasemap($('basemap').value);
   render();

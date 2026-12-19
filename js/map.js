@@ -395,6 +395,7 @@ export async function createMap(regions, { onPick, onHover, onMoveEnd }) {
   let level = 'town';
   let expanded = null; // 鄉鎮市區層級中，正在顯示村里的那一區
   let basemap = 'none';
+  let highlight = null; // 瀏覽模式中開啟的簡介
 
   function regionAt(point) {
     const layers = expanded ? ['village-fill', 'town-fill'] : [`${level}-fill`];
@@ -560,6 +561,70 @@ export async function createMap(regions, { onPick, onHover, onMoveEnd }) {
         (b.y - a.y) / (clientHeight - pad.top - pad.bottom),
       );
       return share >= 0.3;
+    },
+
+    /**
+     * 標出景點並顯示簡介。移動地圖的幅度以整張簡介卡看得到為限；
+     * zoomTo 有值時改為縮放到該地區（從搜尋結果選取時）。
+     */
+    showHighlight({ lng, lat }, content, { zoomTo, onClose }) {
+      this.hideHighlight();
+      const marker = new maplibregl.Marker({ color: '#d9513c' }).setLngLat([lng, lat]).addTo(map);
+      const popup = new maplibregl.Popup({
+        anchor: 'bottom',
+        offset: 40,
+        maxWidth: 'none',
+        closeOnClick: false,
+        focusAfterOpen: false,
+      }).setLngLat([lng, lat]).setDOMContent(content).addTo(map);
+      popup.on('close', () => {
+        marker.remove();
+        if (highlight?.popup === popup) {
+          highlight = null;
+          onClose();
+        }
+      });
+      highlight = { popup };
+
+      const { clientWidth, clientHeight } = map.getContainer();
+      const pad = desktop.matches
+        ? { top: 72, bottom: 24, left: 320, right: 60 }
+        : { top: 68, bottom: document.getElementById('panel').offsetHeight + 12, left: 8, right: 58 };
+      const card = popup.getElement();
+      const width = card.offsetWidth;
+      const height = card.offsetHeight + 44; // 加上標記本身
+      const clamp = (value, low, high) => Math.max(low, Math.min(value, Math.max(low, high)));
+      const goal = (from) => ({
+        x: clamp(from.x, pad.left + width / 2, clientWidth - pad.right - width / 2),
+        y: clamp(from.y, pad.top + height, clientHeight - pad.bottom - 12),
+      });
+      if (zoomTo) {
+        const [west, south, east, north] = zoomTo.bounds;
+        const camera = map.cameraForBounds([[west, south], [east, north]], { padding: padding(), maxZoom: 13 });
+        const center = {
+          x: (pad.left + clientWidth - pad.right) / 2,
+          y: (pad.top + clientHeight - pad.bottom + height) / 2,
+        };
+        const target = goal(center);
+        map.easeTo({
+          center: [lng, lat],
+          zoom: camera.zoom,
+          offset: [target.x - clientWidth / 2, target.y - clientHeight / 2],
+          duration: 900,
+        });
+      } else {
+        const from = map.project([lng, lat]);
+        const to = goal(from);
+        if (from.x !== to.x || from.y !== to.y) {
+          map.panBy([from.x - to.x, from.y - to.y], { duration: 350 });
+        }
+      }
+    },
+
+    hideHighlight() {
+      const current = highlight;
+      highlight = null;
+      current?.popup.remove();
     },
 
     flyTo(region) {

@@ -1,18 +1,19 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["geopandas>=1.0", "pyogrio", "scipy", "topojson>=1.9", "shapely>=2.1"]
+# dependencies = ["geopandas>=1.0", "pyogrio", "scipy", "topojson>=1.9", "shapely>=2.1", "pillow"]
 # ///
 """從政府開放資料產生網站用的 data/*.json。
 
 用法：
     uv run scripts/build_data.py              # 全部重建
     uv run scripts/build_data.py boundaries   # 只重建行政區界（另有 rail、freeways、
-                                              # water、peaks）
+                                              # water、peaks、highlights）
 
 資料來源（皆為政府資料開放授權條款第 1 版）：
   * 行政區界、臺鐵、高鐵、國道、經建版地形圖 — 內政部國土測繪中心
   * 交流道座標 — 交通部高速公路局
   * 玉山國家公園山峰點位 — 內政部國家公園署
+  * 景點、餐飲的座標與照片 — 交通部觀光署；缺漏的照片取自維基共享資源（各自標示授權）
 
 water 與 peaks 各需下載約 2 GB 與 4 GB 的經建版地形圖；每個檔案抽出需要的圖層後
 就會刪除，只在 .cache/ 留下小型中介檔，重跑時不必再下載。
@@ -20,16 +21,19 @@ water 與 peaks 各需下載約 2 GB 與 4 GB 的經建版地形圖；每個檔�
 
 import csv
 import html
+import io
 import http.cookiejar
 import json
 import re
 import shutil
+import ssl
 import sys
 import tempfile
 import urllib.parse
 import urllib.request
 import warnings
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -59,7 +63,13 @@ TGOS = "https://www.tgos.tw/tgos/VirtualDir/Product/"
 
 def _opener():
     jar = http.cookiejar.CookieJar()
-    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+    # 部分政府網站的憑證缺少 Python 3.13 起嚴格要求的欄位；仍照常驗證憑證，與瀏覽器一致
+    context = ssl.create_default_context()
+    context.verify_flags &= ~ssl.VERIFY_X509_STRICT
+    context.set_ciphers("DEFAULT:!DHE")  # 有的伺服器 DHE 金鑰過短，改用其他套件
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPCookieProcessor(jar), urllib.request.HTTPSHandler(context=context)
+    )
     opener.addheaders = [("User-Agent", "Mozilla/5.0")]
     return opener
 
@@ -779,12 +789,181 @@ def build_peaks() -> None:
     write_json("peaks.json", {"type": "FeatureCollection", "features": features})
 
 
+# --------------------------------------------------------------------------
+# 代表景點（瀏覽模式）
+# --------------------------------------------------------------------------
+
+TOURISM = "https://media.taiwan.net.tw/XMLReleaseAll_public/v2.0/Zh_tw/"
+HIGHLIGHTS = ROOT / "scripts" / "highlights.csv"  # 人工挑選與撰寫，可直接編輯
+
+
+def load_tourism() -> dict[str, list[dict]]:
+    """觀光署的景點與餐飲，依名稱分組。"""
+    places: dict[str, list[dict]] = {}
+    for kind in ("Attraction", "Restaurant"):
+        path = CACHE / f"{kind}-json.zip"
+        if not path.exists():
+            download_url(f"{TOURISM}{kind}-json.zip", path)
+        with zipfile.ZipFile(path) as archive:
+            data = json.loads(archive.read(f"{kind}List.json").decode("utf-8-sig"))
+        for place in next(v for v in data.values() if isinstance(v, list)):
+            if place.get("PositionLat") and place.get("PositionLon"):
+                places.setdefault(place[f"{kind}Name"], []).append(place)
+    return places
+
+
+# 高雄旅遊網的圖固定為 640x480 以內、瀏覽器可正常嵌入，但拒絕程式下載，無法在此檢查
+UNCHECKED_PHOTOS = "https://khh.travel/image/"
+
+
+def check_photo(url: str) -> dict | None:
+    """實際下載一次，確認照片還在、夠大；回傳檔案大小。"""
+    from PIL import Image
+
+    try:
+        quoted = urllib.parse.quote(url, safe=":/%?=&+,;@~()!*'#")
+        with _opener().open(quoted, timeout=25) as response:
+            raw = response.read(12_000_000)
+        width, height = Image.open(io.BytesIO(raw)).size
+        return {"url": quoted, "bytes": len(raw), "ok": width >= 400 and height >= 250}
+    except Exception:  # 連結失效、逾時、不是圖片，都視為不可用
+        return None
+
+
+def official_photo(place: dict) -> str | None:
+    """從官方照片中選一張：可用、走 https，檔案優先選 600 KB 以下的。"""
+    best = None
+    urls = [
+        re.sub(r"^http:", "https:", image["URL"])
+        for image in place.get("Images") or []
+        if image.get("URL")
+    ]
+    for url in urls[:6]:
+        if url.startswith(UNCHECKED_PHOTOS):
+            return url
+        found = check_photo(url)
+        if not found or not found["ok"]:
+            continue
+        if found["bytes"] < 600_000:
+            return found["url"]
+        if best is None or found["bytes"] < best["bytes"]:
+            best = found
+    return best["url"] if best and best["bytes"] < 5_000_000 else None
+
+
+def commons_photos(files: list[str]) -> dict[str, dict]:
+    """維基共享資源的縮圖網址、作者與授權。"""
+    result = {}
+    for start in range(0, len(files), 20):
+        query = {
+            "action": "query",
+            "format": "json",
+            "prop": "imageinfo",
+            "iiprop": "url|extmetadata",
+            "iiurlwidth": 640,
+            "titles": "|".join(f"File:{name}" for name in files[start : start + 20]),
+        }
+        url = "https://commons.wikimedia.org/w/api.php?" + urllib.parse.urlencode(query)
+        request = urllib.request.Request(url, headers={"User-Agent": "map-data-build/1.0"})
+        with urllib.request.urlopen(request, timeout=60) as response:
+            pages = json.load(response)["query"]["pages"].values()
+        for page in pages:
+            if "imageinfo" not in page:
+                print(f"  共享資源沒有這張照片：{page['title']}")
+                continue
+            info = page["imageinfo"][0]
+            meta = info["extmetadata"]
+            author = re.sub(r"<[^>]+>|\s+", " ", meta.get("Artist", {}).get("value", "")).strip()
+            license_name = meta.get("LicenseShortName", {}).get("value", "")
+            result[page["title"].removeprefix("File:")] = {
+                "url": info["thumburl"],
+                "credit": f"{html.unescape(author)[:40] or '維基共享資源'}／{license_name}",
+                "page": info["descriptionurl"],
+            }
+    return result
+
+
+def build_highlights() -> None:
+    print("代表景點")
+    towns = load_towns()
+    shapes = {
+        (t.COUNTYNAME, t.TOWNNAME): (t.TOWNCODE, t.geometry)
+        for t in towns.to_crs(TWD97_TM2).itertuples()
+    }
+    with HIGHLIGHTS.open(encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    if {(r["縣市"], r["鄉鎮市區"]) for r in rows} != set(shapes) or len(rows) != len(shapes):
+        raise RuntimeError("highlights.csv 必須剛好每個鄉鎮市區一列")
+
+    places = load_tourism()
+    to_meters = lambda lng, lat: (
+        gpd.GeoSeries(gpd.points_from_xy([lng], [lat]), crs=WGS84).to_crs(TWD97_TM2)[0]
+    )
+    jobs, problems = [], []
+    for row in rows:
+        code, shape = shapes[row["縣市"], row["鄉鎮市區"]]
+        place = None
+        if row["官方名稱"]:
+            found = [
+                (shape.distance(to_meters(p["PositionLon"], p["PositionLat"])), i, p)
+                for i, p in enumerate(places.get(row["官方名稱"], []))
+            ]
+            if not found:
+                problems.append(f"{row['鄉鎮市區']}：官方資料沒有「{row['官方名稱']}」")
+                continue
+            gap, _, place = min(found, key=lambda x: x[:2])
+            lng, lat = place["PositionLon"], place["PositionLat"]
+        else:
+            lng, lat = float(row["經度"]), float(row["緯度"])
+            gap = shape.distance(to_meters(lng, lat))
+        if gap > 3000:  # 官方座標偶爾略微超出邊界或落在近海
+            problems.append(f"{row['鄉鎮市區']}：{row['名稱']} 離該區 {gap / 1000:.1f} 公里")
+        jobs.append((code, row, place, lng, lat))
+    if problems:
+        raise RuntimeError("\n".join(problems))
+
+    checked_path = CACHE / "photos.json"  # 照片逐張下載檢查很慢，記住結果
+    checked = json.loads(checked_path.read_text()) if checked_path.exists() else {}
+    todo = {
+        row["官方名稱"]: place
+        for _, row, place, *_ in jobs
+        if place and not row["照片"] and row["官方名稱"] not in checked
+    }
+    with ThreadPoolExecutor(12) as pool:
+        for name, url in zip(todo, pool.map(official_photo, todo.values())):
+            if url:  # 失敗的下次再試
+                checked[name] = url
+    checked_path.write_text(json.dumps(checked, ensure_ascii=False))
+    commons = commons_photos([r["照片"] for r in rows if r["照片"]])
+
+    result = {}
+    for code, row, place, lng, lat in sorted(jobs, key=lambda job: job[0]):
+        entry = {
+            "name": row["名稱"],
+            "kind": row["類別"],
+            "intro": row["簡介"],
+            "lng": round(lng, 5),
+            "lat": round(lat, 5),
+        }
+        if row["約略"]:
+            entry["approx"] = True
+        if row["照片"] in commons:
+            entry["photo"] = commons[row["照片"]]
+        elif place and checked.get(row["官方名稱"]):
+            entry["photo"] = {"url": checked[row["官方名稱"]], "credit": "交通部觀光署"}
+        result[code] = entry
+    without = [e["name"] for e in result.values() if "photo" not in e]
+    print(f"  {len(result)} 處；{len(without)} 處沒有照片：{'、'.join(without) or '無'}")
+    write_json("highlights.json", result)
+
+
 STEPS = {
     "boundaries": build_boundaries,
     "rail": build_rail,
     "freeways": build_freeways,
     "water": build_water,
     "peaks": build_peaks,
+    "highlights": build_highlights,
 }
 
 if __name__ == "__main__":
