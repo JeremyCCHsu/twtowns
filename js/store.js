@@ -8,9 +8,24 @@ export const COLORS = [
   { id: 'green', name: '茶綠', hex: '#5c9c58' },
   { id: 'blue', name: '海藍', hex: '#2f82ba' },
   { id: 'purple', name: '藤紫', hex: '#8a6cb9' },
-  { id: 'pink', name: '莓粉', hex: '#e0719b' },
 ];
-export const HEX = Object.fromEntries(COLORS.map((c) => [c.id, c.hex]));
+const HEX = new Map(COLORS.map((c) => [c.id, c.hex]));
+export const DEFAULT_COLOR = 'blue';
+export const DEFAULT_CUSTOM = '#e0719b';
+
+/**
+ * 紀錄裡的顏色是上面的 id，或自訂顏色的色碼（#rrggbb）。
+ * 回傳統一後的寫法；無法辨識則為 null。
+ */
+export function parseColor(value) {
+  if (typeof value !== 'string') return null;
+  const color = value.trim().toLowerCase();
+  if (HEX.has(color)) return color;
+  if (color === 'pink') return DEFAULT_CUSTOM; // 早期版本的固定色「莓粉」
+  return /^#?[0-9a-f]{6}$/.test(color) ? `#${color.replace('#', '')}` : null;
+}
+
+export const toHex = (color) => HEX.get(color) ?? color;
 
 const KEY = 'tw368.visited';
 const HISTORY_LIMIT = 100;
@@ -31,7 +46,11 @@ export function createStore(regions) {
   const known = (code) =>
     regions.byCode.has(code) || (isVillageCode(code) && regions.byCode.has(townCodeOf(code)));
   const accept = (entries) =>
-    new Map(entries.filter(([code, color]) => known(code) && HEX[color]));
+    new Map(
+      entries
+        .map(([code, color]) => [code, parseColor(color)])
+        .filter(([code, color]) => known(code) && color),
+    );
 
   function setVisited(next) {
     visited = next;

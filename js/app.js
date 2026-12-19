@@ -3,7 +3,9 @@
 import { highlightContent, loadHighlights } from './highlights.js';
 import { createMap } from './map.js';
 import { loadRegions } from './regions.js';
-import { COLORS, HEX, createStore } from './store.js';
+import {
+  COLORS, DEFAULT_COLOR, DEFAULT_CUSTOM, createStore, parseColor, toHex,
+} from './store.js';
 import { fromYaml, toYaml } from './yaml-io.js';
 
 const $ = (id) => document.getElementById(id);
@@ -13,7 +15,9 @@ const $ = (id) => document.getElementById(id);
 const SETTINGS_KEY = 'tw368.settings';
 const settings = {
   mode: 'paint',
-  color: COLORS[0].id,
+  color: DEFAULT_COLOR, // 調色盤的 id，或 'custom'
+  customColor: DEFAULT_CUSTOM,
+  villages: true,
   level: 'town',
   basemap: 'none',
   peaks: true,
@@ -23,9 +27,21 @@ const settings = {
   afr: true,
 };
 try {
-  Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}'));
+  const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}');
+  if (!('customColor' in saved)) {
+    // 舊版會把當時的預設色（磚紅）一併存下，改用新的預設色；莓粉則變成自訂顏色
+    if (saved.color === 'red') delete saved.color;
+    if (saved.color === 'pink') saved.color = 'custom';
+  }
+  Object.assign(settings, saved);
 } catch { /* 設定損毀時使用預設值 */ }
-if (!HEX[settings.color]) settings.color = COLORS[0].id;
+if (settings.color !== 'custom' && !COLORS.some((c) => c.id === settings.color)) {
+  settings.color = DEFAULT_COLOR;
+}
+settings.customColor = parseColor(settings.customColor) ?? DEFAULT_CUSTOM;
+
+/** 目前用來上色的顏色。 */
+const paintColor = () => (settings.color === 'custom' ? settings.customColor : settings.color);
 
 const browsing = () => settings.mode === 'browse';
 
@@ -49,6 +65,7 @@ const LEVEL_HINTS = {
   town: '點一下整區上色；放大後可逐里點選',
   village: '點村里上色，再點一次清除',
 };
+const TOWN_ONLY_HINT = '點鄉鎮市區上色，再點一次清除'; // 關閉村里時
 const BROWSE_HINT = '點鄉鎮市區，看當地的代表景點或小吃';
 
 async function start() {
@@ -64,7 +81,7 @@ async function start() {
       else if (region.level === 'town') {
         pickTown(region);
       } else {
-        store.toggle(region, settings.color);
+        store.toggle(region, paintColor());
         if (settings.level !== 'town') select(region); // 逐里點選時，卡片維持在整區
       }
     },
@@ -95,7 +112,9 @@ async function start() {
   }
 
   function renderHint() {
-    $('hint').textContent = browsing() ? BROWSE_HINT : LEVEL_HINTS[expanded ? 'village' : settings.level];
+    if (browsing()) $('hint').textContent = BROWSE_HINT;
+    else if (settings.level === 'town' && !settings.villages) $('hint').textContent = TOWN_ONLY_HINT;
+    else $('hint').textContent = LEVEL_HINTS[expanded ? 'village' : settings.level];
   }
 
   /** 瀏覽模式：不改動紀錄。村里以所屬的鄉鎮市區為準，縣市只顯示進度。 */
@@ -141,14 +160,14 @@ async function start() {
     $('card-name').textContent = name;
     $('card-detail').textContent = {
       county: () => `走過 ${count}/${total} 個鄉鎮市區`,
-      town: () => `${parent.name}　走過 ${count}/${total} 村里`,
+      town: () => (settings.villages ? `${parent.name}　走過 ${count}/${total} 村里` : parent.name),
       village: () => `${parent.parent.name} ${parent.name}`,
     }[level]();
     const whole = level === 'town' ? `整${name.at(-1)}` : ''; // 整區、整鄉、整鎮、整市
     $('card-paint').textContent = isPainted(selected) ? `清除${whole}` : `${whole}上色`;
     $('card-paint').classList.toggle('primary', !isPainted(selected));
     $('card-paint').hidden = browsing();
-    $('card-zoom').hidden = level !== 'town' || expanded === selected;
+    $('card-zoom').hidden = level !== 'town' || !settings.villages || expanded === selected;
   }
 
   /** 卡片按鈕該顯示「清除」：縣市看有沒有直接上色，鄉鎮市區看是否每個里都塗了。 */
@@ -159,7 +178,7 @@ async function start() {
   }
 
   $('card-paint').addEventListener('click', () =>
-    store.set(selected, isPainted(selected) ? null : settings.color));
+    store.set(selected, isPainted(selected) ? null : paintColor()));
   $('card-zoom').addEventListener('click', () => view.flyTo(selected));
   $('card-close').addEventListener('click', () => select(null));
 
@@ -170,12 +189,12 @@ async function start() {
   function pickTown(town) {
     const { count, total } = store.status(town);
     const again = town === selected;
-    if (again && view.fillsView(town)) return; // 已經（或即將）展開，點到的是沒有村里的地方
+    if (again && settings.villages && view.fillsView(town)) return; // 已經（或即將）展開，點到的是沒有村里的地方
     select(town);
-    if (count === 0) store.set(town, settings.color);
+    if (count === 0) store.set(town, paintColor());
     else if (count < total) {
-      if (!view.fillsView(town)) view.flyTo(town);
-    } else if (again) store.toggle(town, settings.color);
+      if (settings.villages && !view.fillsView(town)) view.flyTo(town);
+    } else if (again) store.toggle(town, paintColor());
   }
 
   // ---- 行政等級 ----
@@ -213,7 +232,7 @@ async function start() {
   /** 選取的鄉鎮市區在畫面上夠大就展開村里，縮小後收合。 */
   function syncExpanded() {
     if (settings.level !== 'town') return;
-    const fits = !browsing() && selected?.level === 'town' && view.fillsView(selected);
+    const fits = settings.villages && !browsing() && selected?.level === 'town' && view.fillsView(selected);
     if (fits) needVillages();
     const next = fits && villagesShown ? selected : null;
     if (next === expanded) return;
@@ -234,15 +253,38 @@ async function start() {
     select(null);
     if (level === 'village') needVillages();
   }
+  /** 關閉村里：只用縣市與鄉鎮市區兩級。已有的村里紀錄會保留，仍反映在顏色深淺上。 */
+  function setVillages(enabled) {
+    saveSetting('villages', enabled);
+    $('villages').checked = enabled;
+    $('village-level').hidden = !enabled;
+    $('village-score').hidden = !enabled;
+    view.setVillageProgress(enabled);
+    if (!enabled && settings.level === 'village') {
+      setLevel('town');
+    } else {
+      syncExpanded();
+      view.paint(store);
+      renderHint();
+      renderCard();
+    }
+    // 先在背景載入村里界；失敗沒關係，實際用到時會再試一次
+    if (enabled) ensureVillages().catch((error) => console.warn('村里界預先載入失敗', error));
+  }
+  $('villages').addEventListener('change', () => setVillages($('villages').checked));
+
   for (const radio of document.querySelectorAll('input[name="level"]')) {
     radio.addEventListener('change', () => setLevel(radio.value));
   }
 
   // ---- 顏色 ----
 
-  for (const { id, name, hex } of COLORS) {
+  for (const { id, name, hex } of [
+    ...COLORS,
+    { id: 'custom', name: '自訂顏色（再點一次更換）', hex: settings.customColor },
+  ]) {
     const label = document.createElement('label');
-    label.className = 'swatch';
+    label.className = `swatch ${id}`;
     label.title = name;
     label.style.setProperty('--swatch', hex);
     const input = document.createElement('input');
@@ -250,7 +292,26 @@ async function start() {
     input.setAttribute('aria-label', name);
     input.addEventListener('change', () => saveSetting('color', id));
     label.append(input, document.createElement('i'));
+    if (id === 'custom') label.append(customPicker(label, input));
     $('swatches').append(label);
+  }
+  /** 系統選色器。第一次選到自訂顏色，或已選取時再點一次，就會打開。 */
+  function customPicker(label, radio) {
+    const picker = document.createElement('input');
+    Object.assign(picker, { type: 'color', value: settings.customColor, tabIndex: -1 });
+    picker.setAttribute('aria-label', '選擇自訂顏色');
+    picker.addEventListener('input', () => {
+      saveSetting('customColor', picker.value);
+      label.style.setProperty('--swatch', picker.value);
+    });
+    picker.addEventListener('click', (event) => event.stopPropagation());
+    radio.addEventListener('click', () => {
+      // click 早於 change，此時 settings.color 還是點選前的顏色
+      if (settings.color !== 'custom' && settings.customPicked) return;
+      saveSetting('customPicked', true);
+      picker.click();
+    });
+    return picker;
   }
   $('undo').addEventListener('click', () => store.undo());
 
@@ -307,7 +368,7 @@ async function start() {
 
   function renderResults() {
     if (!input.value.trim()) return closeResults();
-    matches = regions.search(input.value);
+    matches = regions.search(input.value, { villages: settings.villages });
     list.replaceChildren(
       ...matches.map((region, i) => {
         const item = document.createElement('li');
@@ -322,7 +383,7 @@ async function start() {
           region.level === 'village' ? store.villageColor(region.code) : store.status(region).color;
         if (color) {
           const dot = document.createElement('i');
-          dot.style.background = HEX[color];
+          dot.style.background = toHex(color);
           item.append(dot);
         }
         // 用 pointerdown 的 preventDefault 保住輸入框焦點，選取則等 click，捲動清單才不會誤選
@@ -400,7 +461,7 @@ async function start() {
     if (!file) return;
     let result;
     try {
-      result = await fromYaml(await file.text(), regions, settings.color);
+      result = await fromYaml(await file.text(), regions, paintColor());
     } catch (error) {
       toast(error.message, 6000);
       return;
@@ -459,12 +520,10 @@ async function start() {
   $('village-total').textContent = `/ ${regions.villageTotal.toLocaleString()} 村里`;
   setMode(browsing() ? 'browse' : 'paint');
   setLevel(LEVEL_HINTS[settings.level] ? settings.level : 'town');
+  setVillages(Boolean(settings.villages));
   view.setBasemap($('basemap').value);
   render();
   window.tw368 = { view, store, regions };
-
-  // 先讓地圖顯示出來，再於背景載入村里界；失敗沒關係，實際用到時會再試一次
-  ensureVillages().catch((error) => console.warn('村里界預先載入失敗', error));
 }
 
 start().catch((error) => {

@@ -1,7 +1,7 @@
 // 地圖：底圖、行政區、鐵路、山頭等圖層，以及點擊與滑鼠移動。
 
 import * as maplibregl from '../vendor/maplibre-gl/maplibre-gl.mjs';
-import { HEX } from './store.js';
+import { toHex } from './store.js';
 
 const HOME = [[119.2, 21.85], [122.1, 25.35]];
 const FONT = ['PingFang TC', 'Noto Sans TC', 'Microsoft JhengHei'];
@@ -394,6 +394,7 @@ export async function createMap(regions, { onPick, onHover, onMoveEnd }) {
 
   let level = 'town';
   let expanded = null; // 鄉鎮市區層級中，正在顯示村里的那一區
+  let villageProgress = true;
   let basemap = 'none';
   let highlight = null; // 瀏覽模式中開啟的簡介
 
@@ -443,7 +444,7 @@ export async function createMap(regions, { onPick, onHover, onMoveEnd }) {
   /** 村里有七千多個，只更新有變動的地區。 */
   const applied = new Map();
   function setFill(region, color, strength) {
-    const state = { color: HEX[color] ?? null, opacity: color ? opacity(strength) : 0 };
+    const state = { color: color ? toHex(color) : null, opacity: color ? opacity(strength) : 0 };
     const signature = `${state.color}${state.opacity}`;
     if (applied.get(region.code) === signature) return;
     if (!applied.has(region.code) && !color) return;
@@ -472,7 +473,7 @@ export async function createMap(regions, { onPick, onHover, onMoveEnd }) {
     map.getSource('town-points').setData(
       labelPoints(regions.towns, (town) => {
         const { count, total } = store.status(town);
-        return count > 0 && count < total ? progress(town) : {};
+        return villageProgress && count > 0 && count < total ? progress(town) : {};
       }),
     );
   }
@@ -487,6 +488,11 @@ export async function createMap(regions, { onPick, onHover, onMoveEnd }) {
       map.getSource('village-points').setData(
         labelPoints(regions.towns.flatMap((town) => town.children)),
       );
+    },
+
+    /** 是否在鄉鎮市區名稱下標示走過幾個村里。之後需要再呼叫 paint。 */
+    setVillageProgress(visible) {
+      villageProgress = visible;
     },
 
     /** expandedTown 只用於鄉鎮市區層級：顯示該區的村里。之後需要再呼叫 paint。 */

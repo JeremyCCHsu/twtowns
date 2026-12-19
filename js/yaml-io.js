@@ -12,7 +12,7 @@
 
 import { dump, load } from '../vendor/js-yaml/js-yaml.esm.min.mjs';
 import { normalize } from './regions.js';
-import { COLORS, HEX } from './store.js';
+import { COLORS, parseColor } from './store.js';
 
 const VILLAGES = '村里';
 const TOWNS = '鄉鎮市區';
@@ -20,6 +20,7 @@ const COUNTIES = '縣市';
 
 const HEADER = `# 臺灣 368 足跡地圖
 # 顏色可用：${COLORS.map((c) => `${c.id}（${c.name}）`).join('、')}
+# 自訂顏色用色碼，記得加引號，例如 '#e0719b'（沒有引號的 # 在 YAML 裡是註解）
 # 「鄉鎮市區」代表整區塗滿；只走過部分村里的列在「村里」
 # 可以直接編輯；也接受簡寫，例如「臺北市: [信義區, 大安區]」
 `;
@@ -96,10 +97,11 @@ export async function fromYaml(text, regions, defaultColor) {
         if (!pairs(value).length) problems.push(`「${path}${name}」底下沒有內容`);
         read(value, region.children, depth - 1, path + name);
       } else {
-        if (value !== undefined && value !== null && !HEX[value]) {
+        const color = parseColor(value);
+        if (value !== undefined && value !== null && !color) {
           problems.push(`${path}${name}：沒有「${value}」這個顏色，改用預設色`);
         }
-        entries.push([region.code, HEX[value] ? value : defaultColor]);
+        entries.push([region.code, color ?? defaultColor]);
       }
     }
   }

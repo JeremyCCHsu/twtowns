@@ -28,7 +28,7 @@
       <legend class="sr-only">行政等級</legend>
       <label><input type="radio" name="level" value="county"><span>縣市</span></label>
       <label><input type="radio" name="level" value="town"><span>鄉鎮市區</span></label>
-      <label><input type="radio" name="level" value="village"><span>村里</span></label>
+      <label id="village-level"><input type="radio" name="level" value="village"><span>村里</span></label>
     </fieldset>
   </div>
 
@@ -49,7 +49,7 @@
       <h1>臺灣 368 足跡</h1>
       <p class="score"><strong id="town-count">0</strong><span>/ 368 鄉鎮市區</span></p>
       <p class="score minor"><strong id="county-count">0</strong><span>/ 22 縣市</span></p>
-      <p class="score minor"><strong id="village-count">0</strong><span id="village-total"></span></p>
+      <p id="village-score" class="score minor"><strong id="village-count">0</strong><span id="village-total"></span></p>
       <div class="meter" aria-hidden="true"><i id="meter"></i></div>
       <button id="panel-toggle" class="icon-button" aria-expanded="false" aria-controls="panel-more" aria-label="圖層與檔案">
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 12.5 5-5 5 5"/></svg>
@@ -71,6 +71,7 @@
     <div id="panel-more">
       <fieldset class="layers">
         <legend>顯示</legend>
+        <label><input id="villages" type="checkbox"><i class="key village"></i>村里</label>
         <label><input type="checkbox" data-layer="peaks"><i class="key peak"></i>山頭</label>
         <label><input type="checkbox" data-layer="freeway"><i class="key freeway"></i>高速公路</label>
         <label><input type="checkbox" data-layer="hsr"><i class="key hsr"></i>高鐵</label>

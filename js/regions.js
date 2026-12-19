@@ -99,11 +99,12 @@ export async function loadRegions() {
 
   const LEVEL_ORDER = { county: 0, town: 0.4, village: 0.8 };
 
-  function search(query, limit = 30) {
+  function search(query, { villages = true, limit = 30 } = {}) {
     const q = normalize(query);
     if (!q) return [];
     const scored = [];
     for (const { region, name, path, near, pathFrom, nearFrom, en } of index) {
+      if (!villages && region.level === 'village') continue;
       let score;
       if (name === q) score = 0;
       else if (name.startsWith(q)) score = 1;
