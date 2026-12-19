@@ -415,6 +415,7 @@ export async function createMap(regions, { onPick, onPickPin, onHover, onMoveEnd
     dragRotate: false,
     pitchWithRotate: false,
     touchPitch: false,
+    doubleClickZoom: false, // 連續點選用來上色，不縮放
     attributionControl: false,
   });
   map.touchZoomRotate.disableRotation();

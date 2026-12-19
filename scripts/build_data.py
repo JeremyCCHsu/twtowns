@@ -894,6 +894,9 @@ def build_highlights() -> None:
         rows = list(csv.DictReader(f))
     if {(r["縣市"], r["鄉鎮市區"]) for r in rows} != set(shapes) or len(rows) != len(shapes):
         raise RuntimeError("highlights.csv 必須剛好每個鄉鎮市區一列")
+    leads = [r["縣市"] for r in rows if r["縣市代表"]]
+    if sorted(leads) != sorted({r["縣市"] for r in rows}):
+        raise RuntimeError("highlights.csv 每個縣市必須剛好有一列標為「縣市代表」")
 
     places = load_tourism()
     to_meters = lambda lng, lat: (
@@ -953,7 +956,12 @@ def build_highlights() -> None:
             entry["photo"] = {"url": checked[row["官方名稱"]], "credit": "交通部觀光署"}
         result[code] = entry
     without = [e["name"] for e in result.values() if "photo" not in e]
-    print(f"  {len(result)} 處；{len(without)} 處沒有照片：{'、'.join(without) or '無'}")
+    # 縣市的代表景點直接指向所在的鄉鎮市區
+    counties = dict(zip(towns.TOWNCODE, towns.COUNTYCODE))
+    for code, row, *_ in jobs:
+        if row["縣市代表"]:
+            result[counties[code]] = code
+    print(f"  {len(jobs)} 處；{len(without)} 處沒有照片：{'、'.join(without) or '無'}")
     write_json("highlights.json", result)
 
 
@@ -974,7 +982,7 @@ def build_places() -> None:
             kind = 0 if "AttractionID" in place else 1
             rows.append((name, kind, place["PositionLon"], place["PositionLat"]))
     for entry in json.loads((OUT / "highlights.json").read_text()).values():
-        if not entry.get("approx"):
+        if isinstance(entry, dict) and not entry.get("approx"):
             rows.append((entry["name"], 0 if entry["kind"] == "景點" else 1, entry["lng"], entry["lat"]))
     for peak in json.loads((OUT / "peaks.json").read_text())["features"]:
         rows.append((peak["properties"]["name"], 2, *peak["geometry"]["coordinates"]))

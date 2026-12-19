@@ -16,15 +16,16 @@ const settings = {
   mode: 'paint',
   palette: COLORS.map((c) => c.id), // 每一格是預設色的 id 或自訂的色碼
   slot: 0, // 目前選用的是第幾格
-  villages: true,
+  villages: false,
   level: 'town',
   basemap: 'none',
   pins: true,
-  peaks: true,
+  peaks: false,
   freeway: false,
-  hsr: true,
-  tra: true,
-  afr: true,
+  hsr: false,
+  tra: false,
+  afr: false,
+  version: 2,
 };
 try {
   const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}');
@@ -33,7 +34,12 @@ try {
     saved.palette = [...settings.palette, saved.customColor];
     if (saved.color === 'custom') saved.slot = settings.palette.length;
   }
-  Object.assign(settings, saved);
+  if (!saved.version) {
+    // 舊版會把當時的預設值一併存下，圖層改用新的預設（只有地標開啟）
+    for (const key of ['villages', 'peaks', 'freeway', 'hsr', 'tra', 'afr']) delete saved[key];
+  }
+  if (saved.basemap === 'EMAP') saved.basemap = 'EMAPX99'; // 已移除含文字的版本
+  Object.assign(settings, saved, { version: settings.version });
 } catch { /* 設定損毀時使用預設值 */ }
 settings.palette = (Array.isArray(settings.palette) ? settings.palette : []).map(parseColor).filter(Boolean);
 if (settings.palette.length < COLORS.length) settings.palette = COLORS.map((c) => c.id);
@@ -65,7 +71,7 @@ const LEVEL_HINTS = {
   village: '點村里上色，再點一次清除',
 };
 const TOWN_ONLY_HINT = '點鄉鎮市區上色，再點一次清除'; // 關閉村里時
-const BROWSE_HINT = '點鄉鎮市區，看當地的代表景點或小吃';
+const BROWSE_HINT = '點一下看代表景點，再點一次上色';
 
 async function start() {
   const regions = await loadRegions();
@@ -77,7 +83,7 @@ async function start() {
 
   const view = await createMap(regions, {
     onPick(region) {
-      if (browsing()) browse(region);
+      if (browsing()) pickInBrowse(region);
       else if (region.level === 'town') {
         pickTown(region);
       } else {
@@ -118,26 +124,44 @@ async function start() {
     else $('hint').textContent = LEVEL_HINTS[expanded ? 'village' : settings.level];
   }
 
-  /** 瀏覽模式：不改動紀錄。村里以所屬的鄉鎮市區為準，縣市只顯示進度。 */
-  async function browse(region, zoom = false) {
-    const town = region.level === 'village' ? region.parent : region;
-    select(town);
-    if (town.level === 'county') {
-      if (zoom) view.flyTo(town);
+  /** 瀏覽模式以鄉鎮市區或縣市為單位，村里視為所屬的鄉鎮市區。 */
+  const browseUnit = (region) => (region.level === 'village' ? region.parent : region);
+
+  /** 在瀏覽模式點地圖：第一次看景點，再點同一區就上色。 */
+  function pickInBrowse(region) {
+    const unit = browseUnit(region);
+    if (unit !== selected) {
+      browse(unit);
       return;
     }
+    const { count, total } = store.status(unit);
+    if (unit.level === 'town' && count > 0 && count < total) {
+      // 不覆蓋逐里的紀錄；觸控裝置沒有快捷鍵可用
+      const how = matchMedia('(hover: hover)').matches ? '按 A' : '切到「上色」';
+      toast(`${unit.name}只走過部分村里，${how}可以整區上色。`);
+    } else if (store.set(unit, paintColor())) {
+      toast(`${unit.name}已上色`, 1500);
+    }
+  }
+
+  /** 標出代表景點並顯示簡介；不改動紀錄。 */
+  async function browse(region, zoom = false) {
+    const unit = browseUnit(region);
+    select(unit);
     let highlights;
     try {
       highlights = await loadHighlights();
     } catch (error) {
       console.error(error);
+      if (selected === unit) select(null); // 讓下一次點選重新載入，而不是上色
       toast('景點資料載入失敗，請檢查網路後再試一次。', 6000);
       return;
     }
-    if (selected !== town || !browsing()) return; // 等待期間已改選別處
+    if (selected !== unit || !browsing()) return; // 等待期間已改選別處
+    const town = unit.level === 'county' ? regions.byCode.get(highlights.get(unit.code)) : unit;
     const highlight = highlights.get(town.code);
     view.showPopup(highlight, highlightContent(town, highlight), {
-      region: zoom ? town : null,
+      region: zoom ? unit : null,
       onClose: () => select(null),
     });
   }
@@ -154,8 +178,8 @@ async function start() {
   }
 
   function renderCard() {
-    // 瀏覽模式的鄉鎮市區由地圖上的簡介卡呈現
-    $('card').hidden = !selected || (browsing() && selected.level === 'town');
+    // 瀏覽模式改由地圖上的簡介卡呈現
+    $('card').hidden = !selected || browsing();
     if ($('card').hidden) return;
     const { level, name, parent } = selected;
     const { count, total } = store.status(selected);
@@ -168,7 +192,6 @@ async function start() {
     const whole = level === 'town' ? `整${name.at(-1)}` : ''; // 整區、整鄉、整鎮、整市
     $('card-paint').textContent = isPainted(selected) ? `清除${whole}` : `${whole}上色`;
     $('card-paint').classList.toggle('primary', !isPainted(selected));
-    $('card-paint').hidden = browsing();
     $('card-zoom').hidden = level !== 'town' || !settings.villages || expanded === selected;
   }
 
@@ -639,7 +662,7 @@ async function start() {
   function shortcutTarget() {
     if (openPin) return null; // 開著地標卡片時，避免誤改底下的地區
     const region = selected ?? view.hoveredRegion();
-    return browsing() && region?.level === 'village' ? region.parent : region;
+    return region && browsing() ? browseUnit(region) : region;
   }
 
   function paintShortcut(color) {

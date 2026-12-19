@@ -1,7 +1,10 @@
 // 地圖上的卡片：各鄉鎮市區的代表景點（瀏覽模式），以及使用者加的地標。
 
 let loading;
-/** 第一次進入瀏覽模式時才載入；失敗後可以重試。回傳 鄉鎮市區代碼 → 景點。 */
+/**
+ * 第一次進入瀏覽模式時才載入；失敗後可以重試。
+ * 回傳 鄉鎮市區代碼 → 景點；縣市代碼則對應到代表景點所在的鄉鎮市區代碼。
+ */
 export function loadHighlights() {
   loading ??= fetch('data/highlights.json')
     .then((response) => {
