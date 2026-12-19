@@ -1,6 +1,8 @@
 // 介面：把側欄、搜尋、檔案操作接到地圖與紀錄上。
 
-import { highlightContent, loadHighlights, pinContent } from './highlights.js';
+import {
+  emptyContent, findHighlight, highlightContent, loadHighlights, pinContent,
+} from './highlights.js';
 import { createMap } from './map.js';
 import { loadPlaces, parseLocation, searchOnline, searchPlaces } from './places.js';
 import { loadRegions } from './regions.js';
@@ -71,7 +73,7 @@ const LEVEL_HINTS = {
   village: '點村里上色，再點一次清除',
 };
 const TOWN_ONLY_HINT = '點鄉鎮市區上色，再點一次清除'; // 關閉村里時
-const BROWSE_HINT = '點一下看代表景點，再點一次上色';
+const BROWSE_HINT = '點一下看代表景點，再點一次上色或取消';
 
 async function start() {
   const regions = await loadRegions();
@@ -124,46 +126,45 @@ async function start() {
     else $('hint').textContent = LEVEL_HINTS[expanded ? 'village' : settings.level];
   }
 
-  /** 瀏覽模式以鄉鎮市區或縣市為單位，村里視為所屬的鄉鎮市區。 */
-  const browseUnit = (region) => (region.level === 'village' ? region.parent : region);
-
-  /** 在瀏覽模式點地圖：第一次看景點，再點同一區就上色。 */
+  /** 在瀏覽模式點地圖：第一次看景點，之後每點一次就切換上色與取消。 */
   function pickInBrowse(region) {
-    const unit = browseUnit(region);
-    if (unit !== selected) {
-      browse(unit);
+    if (region !== selected) {
+      browse(region);
       return;
     }
-    const { count, total } = store.status(unit);
-    if (unit.level === 'town' && count > 0 && count < total) {
-      // 不覆蓋逐里的紀錄；觸控裝置沒有快捷鍵可用
-      const how = matchMedia('(hover: hover)').matches ? '按 A' : '切到「上色」';
-      toast(`${unit.name}只走過部分村里，${how}可以整區上色。`);
-    } else if (store.set(unit, paintColor())) {
-      toast(`${unit.name}已上色`, 1500);
+    const { count, total } = store.status(region);
+    if (region.level === 'town' && count > 0 && count < total) {
+      // 不覆蓋也不清掉逐里的紀錄；觸控裝置沒有快捷鍵可用
+      const how = matchMedia('(hover: hover)').matches
+        ? '按 A 整區上色、按 D 清除' : '要整區上色或清除，請切到「上色」';
+      toast(`${region.name}只走過部分村里。${how}。`);
+      return;
     }
+    const painted = isPainted(region);
+    store.set(region, painted ? null : paintColor());
+    toast(`${region.name}已${painted ? '取消上色' : '上色'}`, 1500);
   }
 
-  /** 標出代表景點並顯示簡介；不改動紀錄。 */
+  /** 標出代表景點並顯示簡介；不改動紀錄。沒有資料的村里改為邀請使用者推薦。 */
   async function browse(region, zoom = false) {
-    const unit = browseUnit(region);
-    select(unit);
-    let highlights;
+    select(region);
+    let found;
     try {
-      highlights = await loadHighlights();
+      found = await findHighlight(region, regions);
     } catch (error) {
       console.error(error);
-      if (selected === unit) select(null); // 讓下一次點選重新載入，而不是上色
+      if (selected === region) select(null); // 讓下一次點選重新載入，而不是上色
       toast('景點資料載入失敗，請檢查網路後再試一次。', 6000);
       return;
     }
-    if (selected !== unit || !browsing()) return; // 等待期間已改選別處
-    const town = unit.level === 'county' ? regions.byCode.get(highlights.get(unit.code)) : unit;
-    const highlight = highlights.get(town.code);
-    view.showPopup(highlight, highlightContent(town, highlight), {
-      region: zoom ? unit : null,
-      onClose: () => select(null),
-    });
+    if (selected !== region || !browsing()) return; // 等待期間已改選別處
+    const options = { region: zoom ? region : null, onClose: () => select(null) };
+    if (found) {
+      view.showPopup(found.highlight, highlightContent(found.at, found.highlight), options);
+    } else {
+      const [lng, lat] = region.label;
+      view.showPopup({ lng, lat }, emptyContent(region), { ...options, marker: false });
+    }
   }
 
   // ---- 選取的地區 ----
@@ -661,8 +662,7 @@ async function start() {
   /** 對選取的地區動作；沒有選取時，對滑鼠所指的地區動作。 */
   function shortcutTarget() {
     if (openPin) return null; // 開著地標卡片時，避免誤改底下的地區
-    const region = selected ?? view.hoveredRegion();
-    return region && browsing() ? browseUnit(region) : region;
+    return selected ?? view.hoveredRegion();
   }
 
   function paintShortcut(color) {

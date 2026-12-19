@@ -683,7 +683,7 @@ export async function createMap(regions, { onPick, onPickPin, onHover, onMoveEnd
         let zoom = Math.max(map.getZoom(), minZoom ?? 0);
         if (region) {
           const [west, south, east, north] = region.bounds;
-          ({ zoom } = map.cameraForBounds([[west, south], [east, north]], { padding: padding(), maxZoom: 13 }));
+          ({ zoom } = map.cameraForBounds([[west, south], [east, north]], { padding: padding(), maxZoom: region.level === 'village' ? 15 : 13 }));
         }
         const center = {
           x: (pad.left + clientWidth - pad.right) / 2,

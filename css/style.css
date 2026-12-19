@@ -253,6 +253,8 @@ kbd { display: inline-block; min-width: 18px; padding: 0 4px; border: 1px solid 
 .highlight .kind { padding: 1px 8px; border-radius: 99px; background: var(--surface-sunk); font-size: 12px; white-space: nowrap; }
 .highlight .intro { margin: 6px 0 8px; font-size: 14px; line-height: 1.6; }
 .highlight a { color: var(--accent); font-size: 13px; }
+.highlight .links { display: flex; justify-content: space-between; gap: 12px; }
+.highlight a.button { display: inline-grid; place-items: center; min-height: 38px; color: #fff; font-size: 15px; text-decoration: none; }
 .highlight .pin-name { width: calc(100% - 26px); margin: 2px 0 4px -7px; padding: 3px 6px; border: 1px solid transparent; border-radius: 6px; background: none; font-size: 18px; font-weight: 600; }
 .highlight .pin-name:hover, .highlight .pin-name:focus { border-color: var(--line); background: #fff; }
 .highlight .pin-actions { display: flex; align-items: center; justify-content: space-between; margin: 4px -8px -6px 0; }

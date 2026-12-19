@@ -7,12 +7,14 @@
 用法：
     uv run scripts/build_data.py              # 全部重建
     uv run scripts/build_data.py boundaries   # 只重建行政區界（另有 rail、freeways、
-                                              # water、peaks、highlights、places）
+                                              # water、peaks、highlights、
+                                              # village-highlights、places）
 
 資料來源（皆為政府資料開放授權條款第 1 版）：
   * 行政區界、臺鐵、高鐵、國道、經建版地形圖 — 內政部國土測繪中心
   * 交流道座標 — 交通部高速公路局
   * 玉山國家公園山峰點位 — 內政部國家公園署
+  * 古蹟與歷史建築 — 文化部文化資產局
   * 景點、餐飲的座標與照片 — 交通部觀光署；缺漏的照片取自維基共享資源（各自標示授權）
 
 water 與 peaks 各需下載約 2 GB 與 4 GB 的經建版地形圖；每個檔案抽出需要的圖層後
@@ -830,15 +832,15 @@ def check_photo(url: str) -> dict | None:
         return None
 
 
-def official_photo(place: dict) -> str | None:
+def image_urls(place: dict) -> list[str]:
+    return [image["URL"] for image in place.get("Images") or [] if image.get("URL")]
+
+
+def usable_photo(urls: list[str]) -> str | None:
     """從官方照片中選一張：可用、走 https，檔案優先選 600 KB 以下的。"""
     best = None
-    urls = [
-        re.sub(r"^http:", "https:", image["URL"])
-        for image in place.get("Images") or []
-        if image.get("URL")
-    ]
     for url in urls[:6]:
+        url = re.sub(r"^http:", "https:", url)
         if url.startswith(UNCHECKED_PHOTOS):
             return url
         found = check_photo(url)
@@ -849,6 +851,23 @@ def official_photo(place: dict) -> str | None:
         if best is None or found["bytes"] < best["bytes"]:
             best = found
     return best["url"] if best and best["bytes"] < 5_000_000 else None
+
+
+def checked_photos(wanted: dict[str, list[str]]) -> dict[str, str]:
+    """逐張下載檢查照片，回傳 名稱 → 可用的網址。很慢，所以邊做邊記住結果。"""
+    path = CACHE / "photos.json"
+    known = json.loads(path.read_text()) if path.exists() else {}
+    todo = {key: urls for key, urls in wanted.items() if urls and key not in known}
+    if todo:
+        print(f"  檢查 {len(todo)} 組照片")
+    with ThreadPoolExecutor(12) as pool:
+        for n, (key, url) in enumerate(zip(todo, pool.map(usable_photo, todo.values())), 1):
+            if url:  # 失敗的下次再試
+                known[key] = url
+            if n % 200 == 0 or n == len(todo):
+                path.write_text(json.dumps(known, ensure_ascii=False))
+                print(f"    {n}/{len(todo)}", flush=True)
+    return known
 
 
 def commons_photos(files: list[str]) -> dict[str, dict]:
@@ -925,18 +944,13 @@ def build_highlights() -> None:
     if problems:
         raise RuntimeError("\n".join(problems))
 
-    checked_path = CACHE / "photos.json"  # 照片逐張下載檢查很慢，記住結果
-    checked = json.loads(checked_path.read_text()) if checked_path.exists() else {}
-    todo = {
-        row["官方名稱"]: place
-        for _, row, place, *_ in jobs
-        if place and not row["照片"] and row["官方名稱"] not in checked
-    }
-    with ThreadPoolExecutor(12) as pool:
-        for name, url in zip(todo, pool.map(official_photo, todo.values())):
-            if url:  # 失敗的下次再試
-                checked[name] = url
-    checked_path.write_text(json.dumps(checked, ensure_ascii=False))
+    checked = checked_photos(
+        {
+            row["官方名稱"]: image_urls(place)
+            for _, row, place, *_ in jobs
+            if place and not row["照片"]
+        }
+    )
     commons = commons_photos([r["照片"] for r in rows if r["照片"]])
 
     result = {}
@@ -963,6 +977,181 @@ def build_highlights() -> None:
             result[counties[code]] = code
     print(f"  {len(jobs)} 處；{len(without)} 處沒有照片：{'、'.join(without) or '無'}")
     write_json("highlights.json", result)
+
+
+# --------------------------------------------------------------------------
+# 村里的代表景點
+# --------------------------------------------------------------------------
+
+# 文資局開放資料的類別代號：類型名稱、基本分數
+HERITAGE = {
+    "1.1": ("古蹟", 4.5),
+    "1.2": ("歷史建築", 3),
+    "1.3": ("聚落", 4.5),
+    "1.4": ("紀念建築", 3),
+    "3.2": ("史蹟", 4),
+}
+# 名稱符合者多半不是目的地，或目前無法造訪
+DULL = {
+    r"停車場|遊客中心|服務區|服務中心|派出所|公所|加油站|轉運站|分館|閱覽室": -4,
+    r"暫停|關閉|封閉|整修|興建中|停業|歇業": -8,
+    r"旅館|民宿|飯店|酒店|會館|台灣工藝之家|工作室|有限公司|消防局|市議會|殘蹟": -2,
+}
+
+
+def opening(text: str | None, limit: int = 90, skip_background: bool = False) -> str:
+    """
+    官方介紹的開頭幾句，湊到接近 limit 個字為止。
+    skip_background 會略過開頭的時代背景，從談到興建或位置的那一句開始。
+    """
+    text = re.sub(r"<[^>]+>|【[^】]*】|-景點簡介-", "", html.unescape(text or ""))
+    text = re.sub(r"(?<![A-Za-z])\s+|\s+(?![A-Za-z])", "", text)  # 保留英文單字之間的空格
+    sentences = [
+        re.sub(r"^([0-9０-９一二三四五]{1,2}[\.．、）)]|[\"“”※■●◎★*-]+)+", "", sentence)
+        for sentence in re.findall(r"[^。！？]+[。！？]", text)
+    ]
+    sentences = [x for x in sentences if not re.search(r"休館|閉館|停止開放|暫停開放|公告", x)]
+    if skip_background:
+        start = next(
+            (
+                n
+                for n, sentence in enumerate(sentences[:6])
+                if re.search(r"建於|創建|興建|落成|建造|始建|創立|位於|座落|坐落", sentence)
+            ),
+            0,
+        )
+        sentences = sentences[start:]
+    result = ""
+    for sentence in sentences:
+        if result and len(result) + len(sentence) > limit:
+            break
+        result += sentence
+        if len(result) >= limit * 0.6:
+            break
+    if not result and len(text) >= 8 and not re.search(r"[。！？]", text):
+        result = text if len(text) > limit else text + "。"
+    if len(result) > limit * 1.4:  # 第一句就太長
+        cut = max(result.rfind(mark, 0, limit) for mark in "，、；")
+        result = result[: cut if cut > 30 else limit] + "…"
+    return result
+
+
+def place_name(name: str) -> str:
+    """去掉官方名稱前後的行政區與備註，例如「新北：」「安南區 / 」「(整修中)」。"""
+    name = re.sub(r"^([\u4e00-\u9fff]{2}：|[\u4e00-\u9fff]{1,3}[鄉鎮市區] */ *)", "", name)
+    name = re.sub(r"[(（][^()（）]*(獲選|參加|整修|封閉|開放|特色餐廳|預約)[^()（）]*[)）]", "", name)
+    return re.sub(r"[_ˍ]+", " ", name).strip()
+
+
+def village_candidates() -> list[dict]:
+    items = []
+    for name, places in load_tourism().items():
+        for place in places:
+            sight = "AttractionID" in place
+            images = image_urls(place)
+            text = place.get("Description") or ""
+            score = min(len(text), 600) / 100 if sight else min(len(text), 300) / 100 - 1
+            items.append(
+                {
+                    "key": place.get("AttractionID") or place["RestaurantID"],
+                    "name": place_name(name),
+                    "kind": "景點" if sight else "美食",
+                    "intro": opening(text),
+                    "lng": place["PositionLon"],
+                    "lat": place["PositionLat"],
+                    "images": images,
+                    "source": 0,
+                    "score": score + min(len(images), 6) * 0.5,
+                }
+            )
+    for code, (kind, base) in HERITAGE.items():
+        path = CACHE / f"heritage-{code}.json"
+        if not path.exists():
+            download_url(f"https://data.boch.gov.tw/opendata/v2/assetsCase/{code}.json", path)
+        for case in json.loads(path.read_text("utf-8-sig")):
+            if not (case.get("latitude") and case.get("longitude")):
+                continue
+            level = case.get("assetsClassifyName") or ""
+            photo = case.get("representImage") or {}
+            # c 是文資局提供的縮圖
+            images = [(photo.get("transform") or {}).get("c"), photo.get("original")]
+            text = case.get("briefDescribe") or case.get("pastHistory") or ""
+            if len(text) < 20:
+                text = case.get("registerReason") or ""
+            items.append(
+                {
+                    "key": case["caseId"],
+                    "name": case["caseName"].strip(),
+                    "kind": "國定古蹟" if "國定" in level else kind,
+                    "intro": opening(text, skip_background=True),
+                    "lng": float(case["longitude"]),
+                    "lat": float(case["latitude"]),
+                    "images": [url for url in images if url],
+                    "source": 1,
+                    "score": base + (3 if "國定" in level else 0) + min(len(text), 300) / 150,
+                }
+            )
+    for item in items:
+        if not item["intro"]:
+            item["score"] -= 2
+        item["score"] += sum(
+            points for pattern, points in DULL.items() if re.search(pattern, item["name"])
+        )
+    return items
+
+
+def build_village_highlights() -> None:
+    """
+    每個村里從官方資料選出分數最高的一處；鄉鎮市區的代表景點所在的村里則沿用該景點。
+    沒有任何資料的村里不列入，由前端請使用者推薦。
+    """
+    print("村里的代表景點")
+    villages = fetch_layer(
+        "villages",
+        lambda p: download_emall("村(里)界(TWD97經緯度)", p),
+        r"VILLAGE.*\.shp$",
+    ).set_crs(WGS84, allow_override=True)
+    villages = villages[villages.VILLNAME.notna()][["VILLCODE", "geometry"]]
+
+    def locate(items: list[dict]) -> pd.Series:
+        points = gpd.GeoDataFrame(
+            geometry=gpd.points_from_xy([i["lng"] for i in items], [i["lat"] for i in items]),
+            crs=WGS84,
+        )
+        found = points.sjoin(villages, predicate="within").VILLCODE
+        return found[~found.index.duplicated()]
+
+    items = [item for item in village_candidates() if item["score"] > 0]
+    best: dict[str, dict] = {}
+    for index, code in locate(items).items():
+        if code not in best or items[index]["score"] > best[code]["score"]:
+            best[code] = items[index]
+
+    curated = {
+        code: entry
+        for code, entry in json.loads((OUT / "highlights.json").read_text()).items()
+        if isinstance(entry, dict) and not entry.get("approx")
+    }
+    towns = list(curated)
+    picked = {code: towns[index] for index, code in locate(list(curated.values())).items()}
+
+    photos = checked_photos(
+        {item["key"]: item["images"] for code, item in best.items() if code not in picked}
+    )
+    result: dict[str, dict | str] = dict(picked)
+    for code, item in best.items():
+        if code in picked:
+            continue
+        entry = {key: item[key] for key in ("name", "kind", "intro", "source")}
+        entry |= {"lng": round(item["lng"], 5), "lat": round(item["lat"], 5)}
+        if item["key"] in photos:
+            entry["photo"] = photos[item["key"]]
+        result[code] = entry
+    entries = [e for e in result.values() if isinstance(e, dict)]
+    kinds = pd.Series([e["kind"] for e in entries]).value_counts().to_dict()
+    print(f"  {len(result)} / {len(villages)} 個村里，{sum('photo' in e for e in entries)} 處有照片")
+    print(f"  {kinds}")
+    write_json("village-highlights.json", dict(sorted(result.items())))
 
 
 # --------------------------------------------------------------------------
@@ -1020,6 +1209,7 @@ STEPS = {
     "water": build_water,
     "peaks": build_peaks,
     "highlights": build_highlights,
+    "village-highlights": build_village_highlights,
     "places": build_places,
 }
 
