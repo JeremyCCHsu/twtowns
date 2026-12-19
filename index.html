@@ -19,8 +19,8 @@
   <div class="finder">
     <div class="search" role="search">
       <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4.5 4.5"/></svg>
-      <input id="search" type="search" placeholder="搜尋地名" autocomplete="off" spellcheck="false"
-             enterkeyhint="search" role="combobox" aria-label="搜尋縣市、鄉鎮市區或村里"
+      <input id="search" type="search" placeholder="搜尋地點" autocomplete="off" spellcheck="false"
+             enterkeyhint="search" role="combobox" aria-label="搜尋地名或景點，也可以貼上 Google 地圖的座標"
              aria-expanded="false" aria-controls="results" aria-autocomplete="list">
     </div>
     <ul id="results" role="listbox" aria-label="搜尋結果" hidden></ul>
@@ -72,6 +72,7 @@
       <fieldset class="layers">
         <legend>顯示</legend>
         <label><input id="villages" type="checkbox"><i class="key village"></i>村里</label>
+        <label><input type="checkbox" data-layer="pins"><i class="key pin"></i>我的地標</label>
         <label><input type="checkbox" data-layer="peaks"><i class="key peak"></i>山頭</label>
         <label><input type="checkbox" data-layer="freeway"><i class="key freeway"></i>高速公路</label>
         <label><input type="checkbox" data-layer="hsr"><i class="key hsr"></i>高鐵</label>
@@ -96,7 +97,7 @@
         <input id="file" type="file" accept=".yaml,.yml,.json,application/yaml,text/yaml,text/plain" hidden>
       </div>
       <p class="note">紀錄只存在這個瀏覽器裡，換裝置或清除瀏覽資料前請先匯出。</p>
-      <p class="note">圖資：<a href="https://www.nlsc.gov.tw/" target="_blank" rel="noopener">內政部國土測繪中心</a>、內政部國家公園署、交通部高速公路局、交通部觀光署</p>
+      <p class="note">圖資：<a href="https://www.nlsc.gov.tw/" target="_blank" rel="noopener">內政部國土測繪中心</a>、內政部國家公園署、交通部高速公路局、交通部觀光署；線上搜尋 © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> 貢獻者</p>
     </div>
   </aside>
 

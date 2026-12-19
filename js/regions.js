@@ -118,9 +118,28 @@ export async function loadRegions() {
     return scored.sort((a, b) => a.score - b.score).slice(0, limit).map((s) => s.region);
   }
 
+  /** 座標所在的鄉鎮市區；在海上則為 undefined。 */
+  function townAt(lng, lat) {
+    const inside = (ring) => {
+      let odd = false;
+      for (let i = 0, j = ring.length - 1; i < ring.length; j = i, i += 1) {
+        const [xi, yi] = ring[i];
+        const [xj, yj] = ring[j];
+        if (yi > lat !== yj > lat && lng < ((xj - xi) * (lat - yi)) / (yj - yi) + xi) odd = !odd;
+      }
+      return odd;
+    };
+    const found = geojson.town.features.find(({ geometry: g }) =>
+      (g.type === 'Polygon' ? [g.coordinates] : g.coordinates).some(
+        ([outer, ...holes]) => inside(outer) && !holes.some(inside),
+      ));
+    return found && byCode.get(found.properties.code);
+  }
+
   return {
     geojson,
     byCode,
+    townAt,
     counties,
     towns,
     villageTotal: towns.reduce((sum, town) => sum + town.childCount, 0),

@@ -7,7 +7,7 @@
 用法：
     uv run scripts/build_data.py              # 全部重建
     uv run scripts/build_data.py boundaries   # 只重建行政區界（另有 rail、freeways、
-                                              # water、peaks、highlights）
+                                              # water、peaks、highlights、places）
 
 資料來源（皆為政府資料開放授權條款第 1 版）：
   * 行政區界、臺鐵、高鐵、國道、經建版地形圖 — 內政部國土測繪中心
@@ -957,6 +957,54 @@ def build_highlights() -> None:
     write_json("highlights.json", result)
 
 
+# --------------------------------------------------------------------------
+# 可搜尋的地點（加入地標用）
+# --------------------------------------------------------------------------
+
+
+def build_places() -> None:
+    """觀光署的景點與餐飲，加上山頭、湖泊與代表景點，供前端離線搜尋。"""
+    print("可搜尋的地點")
+    kinds = ["景點", "餐飲", "山", "湖泊"]
+    rows = []
+    for name, places in load_tourism().items():
+        # 觀光工廠另有一份名稱前面加上縣市的重複資料
+        name = re.sub(r"^[\u4e00-\u9fff]{2}：", "", name).strip()
+        for place in places:
+            kind = 0 if "AttractionID" in place else 1
+            rows.append((name, kind, place["PositionLon"], place["PositionLat"]))
+    for entry in json.loads((OUT / "highlights.json").read_text()).values():
+        if not entry.get("approx"):
+            rows.append((entry["name"], 0 if entry["kind"] == "景點" else 1, entry["lng"], entry["lat"]))
+    for peak in json.loads((OUT / "peaks.json").read_text())["features"]:
+        rows.append((peak["properties"]["name"], 2, *peak["geometry"]["coordinates"]))
+    for lake in json.loads((OUT / "water.json").read_text())["features"]:
+        if lake["properties"]["name"]:
+            rows.append((lake["properties"]["name"], 3, *lake["properties"]["label"]))
+
+    table = pd.DataFrame(rows, columns=["name", "kind", "lng", "lat"])
+    points = gpd.GeoDataFrame(
+        table, geometry=gpd.points_from_xy(table.lng, table.lat), crs=WGS84
+    ).to_crs(TWD97_TM2)
+    towns = load_towns()[["TOWNCODE", "geometry"]].to_crs(TWD97_TM2)
+    # 海邊與離岸的點可能略微超出界線；離任何鄉鎮市區 3 公里以上的視為座標錯誤
+    points = points.sjoin_nearest(towns, max_distance=3000)
+    points = points[~points.index.duplicated()].rename(columns={"name": "label"})
+
+    kept: dict[str, list] = {}
+    for row in points.itertuples():
+        same = kept.setdefault(row.label, [])
+        if all(row.geometry.distance(other.geometry) > 300 for other in same):
+            same.append(row)
+    data = [
+        [row.label, row.kind, round(row.lng, 5), round(row.lat, 5), row.TOWNCODE]
+        for same in kept.values()
+        for row in same
+    ]
+    print(f"  {len(data)} 個地點，略過 {len(table) - len(data)} 筆重複或座標錯誤")
+    write_json("places.json", {"kinds": kinds, "places": data})
+
+
 STEPS = {
     "boundaries": build_boundaries,
     "rail": build_rail,
@@ -964,6 +1012,7 @@ STEPS = {
     "water": build_water,
     "peaks": build_peaks,
     "highlights": build_highlights,
+    "places": build_places,
 }
 
 if __name__ == "__main__":

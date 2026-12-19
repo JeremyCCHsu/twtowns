@@ -141,6 +141,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .layers label { display: flex; align-items: center; gap: 8px; min-height: 36px; cursor: pointer; white-space: nowrap; }
 .layers input { width: 17px; height: 17px; margin: 0; accent-color: var(--accent); }
 .key { flex: none; width: 18px; height: 4px; }
+.key.pin { width: 12px; height: 12px; margin: 0 1px; border-radius: 50% 50% 50% 0; background: #b0306a; transform: rotate(-45deg); }
 .key.peak { height: 12px; width: 14px; background: #2f6b4a; clip-path: polygon(50% 0, 100% 100%, 0 100%); }
 .key.village { height: 13px; width: 14px; border: 1px solid #7b929b; background: linear-gradient(#7b929b 0 0) 4px 0 / 1px 100% no-repeat, linear-gradient(#7b929b 0 0) 0 6px / 100% 1px no-repeat; }
 .key.freeway { height: 6px; border: solid #7d5c0c; border-width: 1px 0; background: #f7cf3d; }
@@ -180,7 +181,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   position: absolute;
   top: 50px;
   left: 0;
-  width: 260px;
+  width: 340px;
   max-height: min(360px, 50dvh);
   overflow-y: auto;
   padding: 4px;
@@ -193,6 +194,11 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 #results li[aria-selected="true"] { background: var(--surface-sunk); }
 #results small { color: var(--ink-soft); font-size: 13px; }
 #results i { margin-left: auto; width: 12px; height: 12px; border-radius: 50%; }
+#results .heading { min-height: 0; padding: 8px 10px 2px; color: var(--ink-soft); font-size: 12px; cursor: default; }
+#results .place span, #results .place small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#results .place span { flex: 0 1 auto; }
+#results .place small { flex: 1 1 60px; }
+#results .action { color: var(--accent); }
 #results .empty { color: var(--ink-soft); cursor: default; }
 
 .segmented { display: flex; height: 44px; padding: 4px !important; border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow); }
@@ -240,6 +246,10 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .highlight .kind { padding: 1px 8px; border-radius: 99px; background: var(--surface-sunk); font-size: 12px; white-space: nowrap; }
 .highlight .intro { margin: 6px 0 8px; font-size: 14px; line-height: 1.6; }
 .highlight a { color: var(--accent); font-size: 13px; }
+.highlight .pin-name { width: calc(100% - 26px); margin: 2px 0 4px -7px; padding: 3px 6px; border: 1px solid transparent; border-radius: 6px; background: none; font-size: 18px; font-weight: 600; }
+.highlight .pin-name:hover, .highlight .pin-name:focus { border-color: var(--line); background: #fff; }
+.highlight .pin-actions { display: flex; align-items: center; justify-content: space-between; margin: 4px -8px -6px 0; }
+.highlight .pin-actions .button { padding: 0 8px; font-size: 13px; }
 .highlight figcaption a { color: inherit; font-size: inherit; }
 
 #tooltip {

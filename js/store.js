@@ -28,7 +28,10 @@ export function parseColor(value) {
 export const toHex = (color) => HEX.get(color) ?? color;
 
 const KEY = 'tw368.visited';
+const PINS_KEY = 'tw368.pins';
 const HISTORY_LIMIT = 100;
+
+const samePlace = (a, b) => Math.abs(a.lng - b.lng) < 1e-4 && Math.abs(a.lat - b.lat) < 1e-4;
 
 export function createStore(regions) {
   /**
@@ -39,6 +42,9 @@ export function createStore(regions) {
   /** 鄉鎮市區代碼 → 該區已塗色村里的顏色清單。由 visited 推得。 */
   let villageColors = new Map();
   let villageCount = 0;
+  /** 使用者加的地標：{ id, name, lng, lat }。 */
+  let pins = [];
+  let nextPinId = 1;
   const history = [];
   const listeners = new Set();
 
@@ -71,14 +77,30 @@ export function createStore(regions) {
     console.warn('無法讀取先前的紀錄', error);
   }
 
-  function commit(next, remember = true) {
+  const acceptPins = (list) =>
+    list
+      .filter((pin) => Number.isFinite(pin?.lng) && Number.isFinite(pin?.lat))
+      .map(({ name, lng, lat }) => ({ id: nextPinId++, name: String(name || '地標'), lng, lat }));
+
+  try {
+    pins = acceptPins(JSON.parse(localStorage.getItem(PINS_KEY) ?? '[]'));
+  } catch (error) {
+    console.warn('無法讀取先前的地標', error);
+  }
+
+  function commit(nextVisited, nextPins = pins, remember = true) {
     if (remember) {
-      history.push(visited);
+      history.push([visited, pins]);
       if (history.length > HISTORY_LIMIT) history.shift();
     }
-    setVisited(next);
+    setVisited(nextVisited);
+    pins = nextPins;
     try {
       localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(visited)));
+      localStorage.setItem(
+        PINS_KEY,
+        JSON.stringify(pins.map(({ name, lng, lat }) => ({ name, lng, lat }))),
+      );
     } catch (error) {
       console.warn('無法儲存紀錄', error); // 例如無痕模式；本次瀏覽仍可使用
     }
@@ -143,7 +165,8 @@ export function createStore(regions) {
   }
 
   return {
-    get size() { return visited.size; },
+    get isEmpty() { return !visited.size && !pins.length; },
+    get pins() { return pins; },
     get villageCount() { return villageCount; },
     get canUndo() { return history.length > 0; },
     entries: () => [...visited],
@@ -168,10 +191,25 @@ export function createStore(regions) {
         region.level === 'village' ? this.villageColor(region.code) : visited.get(region.code);
       this.set(region, current === color ? null : color);
     },
-    replace: (entries) => commit(accept(entries)),
-    merge: (entries) => commit(new Map([...visited, ...accept(entries)])),
+    /** 加入地標；同一個位置（約 10 公尺內）已有地標時回傳原有的那一個。 */
+    addPin(pin) {
+      const near = pins.find((p) => samePlace(p, pin));
+      if (near) return near;
+      const [added] = acceptPins([pin]);
+      commit(visited, [...pins, added]);
+      return added;
+    },
+    renamePin: (id, name) =>
+      commit(visited, pins.map((pin) => (pin.id === id ? { ...pin, name } : pin))),
+    removePin: (id) => commit(visited, pins.filter((pin) => pin.id !== id)),
+
+    replace: (entries, newPins = []) => commit(accept(entries), acceptPins(newPins)),
+    merge(entries, newPins = []) {
+      const added = acceptPins(newPins).filter((pin) => !pins.some((p) => samePlace(p, pin)));
+      commit(new Map([...visited, ...accept(entries)]), [...pins, ...added]);
+    },
     undo() {
-      if (history.length) commit(history.pop(), false);
+      if (history.length) commit(...history.pop(), false);
     },
     onChange(listener) {
       listeners.add(listener);

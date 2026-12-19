@@ -18,6 +18,7 @@ const OVERLAYS = {
   hsr: ['hsr-casing', 'hsr-line', 'hsr-stations', 'hsr-labels'],
   tra: ['tra-line', 'tra-dash', 'tra-stations', 'tra-labels'],
   afr: ['afr-line', 'afr-stations', 'afr-labels'],
+  pins: ['pins'],
 };
 
 /** 行政等級 → 地圖圖層。鄉鎮市區層級展開某一區時，另外疊上該區的村里。 */
@@ -78,6 +79,30 @@ function triangle(color, size) {
   context.fillStyle = color;
   context.fill();
   return context.getImageData(0, 0, size * scale, size * scale);
+}
+
+/** 使用者的地標。 */
+function pinIcon(width, height) {
+  const scale = 2;
+  const canvas = new OffscreenCanvas(width * scale, height * scale);
+  const context = canvas.getContext('2d');
+  context.scale(scale, scale);
+  const radius = width / 2 - 1.5;
+  const center = width / 2;
+  context.beginPath();
+  context.arc(center, radius + 1.5, radius, Math.PI * 0.85, Math.PI * 0.15);
+  context.lineTo(center, height - 1.5);
+  context.closePath();
+  context.fillStyle = '#b0306a';
+  context.fill();
+  context.strokeStyle = '#fff';
+  context.lineWidth = 1.5;
+  context.stroke();
+  context.beginPath();
+  context.arc(center, radius + 1.5, radius * 0.4, 0, 2 * Math.PI);
+  context.fillStyle = '#fff';
+  context.fill();
+  return context.getImageData(0, 0, width * scale, height * scale);
 }
 
 /** 國道標誌的梅花外框，號碼由文字圖層疊上。 */
@@ -168,6 +193,7 @@ function buildStyle(regions) {
       village: { type: 'geojson', data: EMPTY, promoteId: 'code', tolerance: 0.2 },
       'town-points': { type: 'geojson', data: EMPTY },
       'village-points': { type: 'geojson', data: EMPTY },
+      pins: { type: 'geojson', data: EMPTY },
       water: { type: 'geojson', data: 'data/water.json', tolerance: 0.2 },
       freeways: { type: 'geojson', data: 'data/freeway-lines.json' },
       interchanges: { type: 'geojson', data: 'data/interchanges.json' },
@@ -353,11 +379,24 @@ function buildStyle(regions) {
         paint: { 'text-color': '#17303a' },
       },
       stationLabels('hsr', '#b84a0c', 7.5, zoomed(7.5, 11, 13, 15), '高鐵'),
+      label('pins', 'pins', {
+        layout: {
+          'icon-image': 'pin',
+          'icon-anchor': 'bottom',
+          'icon-allow-overlap': true,
+          'text-field': ['get', 'name'],
+          'text-size': zoomed(7, 11, 13, 14),
+          'text-anchor': 'top',
+          'text-offset': [0, 0.15],
+          'text-optional': true,
+        },
+        paint: { 'text-color': '#7a1f4b' },
+      }),
     ],
   };
 }
 
-export async function createMap(regions, { onPick, onHover, onMoveEnd }) {
+export async function createMap(regions, { onPick, onPickPin, onHover, onMoveEnd }) {
   const desktop = matchMedia('(min-width: 761px)');
   /** 避開側欄、搜尋列；withCard 時也避開底部的地區卡片。 */
   const padding = (withCard) =>
@@ -388,6 +427,7 @@ export async function createMap(regions, { onPick, onHover, onMoveEnd }) {
   map.addControl(new maplibregl.ScaleControl(), 'bottom-right');
 
   map.addImage('peak-major', triangle('#1f5a3b', 15), { pixelRatio: 2 });
+  map.addImage('pin', pinIcon(22, 30), { pixelRatio: 2 });
   map.addImage('plum', plumBlossom(24), { pixelRatio: 2 });
   map.addImage('peak-minor', triangle('#6b9a7c', 12), { pixelRatio: 2 });
   await map.once('load');
@@ -396,14 +436,22 @@ export async function createMap(regions, { onPick, onHover, onMoveEnd }) {
   let expanded = null; // 鄉鎮市區層級中，正在顯示村里的那一區
   let villageProgress = true;
   let basemap = 'none';
-  let highlight = null; // 瀏覽模式中開啟的簡介
+  let openPopup = null; // 目前開啟的景點簡介或地標卡片
 
   function regionAt(point) {
     const layers = expanded ? ['village-fill', 'town-fill'] : [`${level}-fill`];
     return map.queryRenderedFeatures(point, { layers })[0]?.id; // 最上層的在前
   }
 
+  const pinAt = ({ x, y }) =>
+    map.queryRenderedFeatures([[x - 5, y - 5], [x + 5, y + 5]], { layers: ['pins'] })[0];
+
   map.on('click', (event) => {
+    const pin = pinAt(event.point);
+    if (pin) {
+      onPickPin(pin.properties.id);
+      return;
+    }
     const code = regionAt(event.point);
     if (code) onPick(regions.byCode.get(code));
   });
@@ -414,6 +462,8 @@ export async function createMap(regions, { onPick, onHover, onMoveEnd }) {
     const spots = ['peaks', 'hsr-stations', 'tra-stations', 'afr-stations', 'interchanges'];
     const describe = (point) => {
       const { x, y } = point;
+      const pin = pinAt(point);
+      if (pin) return pin.properties.name;
       const [spot] = map.queryRenderedFeatures([[x - 4, y - 4], [x + 4, y + 4]], { layers: spots });
       if (spot?.layer.id === 'peaks') {
         const { name, ele, baiyue } = spot.properties;
@@ -488,6 +538,17 @@ export async function createMap(regions, { onPick, onHover, onMoveEnd }) {
       map.getSource('village-points').setData(
         labelPoints(regions.towns.flatMap((town) => town.children)),
       );
+    },
+
+    setPins(pins) {
+      map.getSource('pins').setData({
+        type: 'FeatureCollection',
+        features: pins.map(({ id, name, lng, lat }) => ({
+          type: 'Feature',
+          properties: { id, name },
+          geometry: { type: 'Point', coordinates: [lng, lat] },
+        })),
+      });
     },
 
     /** 是否在鄉鎮市區名稱下標示走過幾個村里。之後需要再呼叫 paint。 */
@@ -570,27 +631,30 @@ export async function createMap(regions, { onPick, onHover, onMoveEnd }) {
     },
 
     /**
-     * 標出景點並顯示簡介。移動地圖的幅度以整張簡介卡看得到為限；
-     * zoomTo 有值時改為縮放到該地區（從搜尋結果選取時）。
+     * 在指定位置顯示卡片。移動地圖的幅度以整張卡片看得到為限；
+     * 從搜尋結果選取時另外縮放：region 縮放到該地區，minZoom 則至少放大到該層級。
+     * marker 為 false 時不另外加標記（地標本身已有圖示）。
      */
-    showHighlight({ lng, lat }, content, { zoomTo, onClose }) {
-      this.hideHighlight();
-      const marker = new maplibregl.Marker({ color: '#d9513c' }).setLngLat([lng, lat]).addTo(map);
+    showPopup({ lng, lat }, content, { region, minZoom, marker: marked = true, onClose }) {
+      this.hidePopup();
+      const marker = marked
+        ? new maplibregl.Marker({ color: '#d9513c' }).setLngLat([lng, lat]).addTo(map)
+        : null;
       const popup = new maplibregl.Popup({
         anchor: 'bottom',
-        offset: 40,
+        offset: marked ? 40 : 30,
         maxWidth: 'none',
         closeOnClick: false,
         focusAfterOpen: false,
       }).setLngLat([lng, lat]).setDOMContent(content).addTo(map);
       popup.on('close', () => {
-        marker.remove();
-        if (highlight?.popup === popup) {
-          highlight = null;
+        marker?.remove();
+        if (openPopup === popup) {
+          openPopup = null;
           onClose();
         }
       });
-      highlight = { popup };
+      openPopup = popup;
 
       const { clientWidth, clientHeight } = map.getContainer();
       const pad = desktop.matches
@@ -604,9 +668,12 @@ export async function createMap(regions, { onPick, onHover, onMoveEnd }) {
         x: clamp(from.x, pad.left + width / 2, clientWidth - pad.right - width / 2),
         y: clamp(from.y, pad.top + height, clientHeight - pad.bottom - 12),
       });
-      if (zoomTo) {
-        const [west, south, east, north] = zoomTo.bounds;
-        const camera = map.cameraForBounds([[west, south], [east, north]], { padding: padding(), maxZoom: 13 });
+      if (region || minZoom) {
+        let zoom = Math.max(map.getZoom(), minZoom ?? 0);
+        if (region) {
+          const [west, south, east, north] = region.bounds;
+          ({ zoom } = map.cameraForBounds([[west, south], [east, north]], { padding: padding(), maxZoom: 13 }));
+        }
         const center = {
           x: (pad.left + clientWidth - pad.right) / 2,
           y: (pad.top + clientHeight - pad.bottom + height) / 2,
@@ -614,7 +681,7 @@ export async function createMap(regions, { onPick, onHover, onMoveEnd }) {
         const target = goal(center);
         map.easeTo({
           center: [lng, lat],
-          zoom: camera.zoom,
+          zoom,
           offset: [target.x - clientWidth / 2, target.y - clientHeight / 2],
           duration: 900,
         });
@@ -627,10 +694,10 @@ export async function createMap(regions, { onPick, onHover, onMoveEnd }) {
       }
     },
 
-    hideHighlight() {
-      const current = highlight;
-      highlight = null;
-      current?.popup.remove();
+    hidePopup() {
+      const current = openPopup;
+      openPopup = null;
+      current?.remove();
     },
 
     flyTo(region) {

@@ -9,6 +9,8 @@
 //       信義區: red
 //   縣市:
 //     澎湖縣: blue
+//   地標:
+//     - { 名稱: 奇美博物館, 緯度: 22.9344, 經度: 120.2264 }
 
 import { dump, load } from '../vendor/js-yaml/js-yaml.esm.min.mjs';
 import { normalize } from './regions.js';
@@ -17,6 +19,7 @@ import { COLORS, parseColor } from './store.js';
 const VILLAGES = '村里';
 const TOWNS = '鄉鎮市區';
 const COUNTIES = '縣市';
+const PINS = '地標';
 
 const HEADER = `# 臺灣 368 足跡地圖
 # 顏色可用：${COLORS.map((c) => `${c.id}（${c.name}）`).join('、')}
@@ -50,6 +53,9 @@ export async function toYaml(store, regions, date) {
   for (const [key, section] of [[VILLAGES, villages], [TOWNS, towns], [COUNTIES, counties]]) {
     if (Object.keys(section).length) document[key] = section;
   }
+  if (store.pins.length) {
+    document[PINS] = store.pins.map(({ name, lng, lat }) => ({ 名稱: name, 緯度: lat, 經度: lng }));
+  }
   return HEADER + dump(document, { lineWidth: -1 });
 }
 
@@ -74,7 +80,7 @@ export async function fromYaml(text, regions, defaultColor) {
     const line = error.mark ? `（第 ${error.mark.line + 1} 行）` : '';
     throw new Error(`檔案格式有誤${line}，請確認是有效的 YAML。`);
   }
-  const sections = [VILLAGES, TOWNS, COUNTIES];
+  const sections = [VILLAGES, TOWNS, COUNTIES, PINS];
   if (!isMapping(document) || !sections.some((key) => key in document)) {
     throw new Error(`檔案中找不到「${sections.join('」「')}」任何一項，不是足跡地圖的匯出檔。`);
   }
@@ -108,5 +114,13 @@ export async function fromYaml(text, regions, defaultColor) {
   read(document[COUNTIES], regions.counties, 0, '');
   read(document[TOWNS], regions.counties, 1, '');
   read(document[VILLAGES], regions.counties, 2, '');
-  return { entries, problems };
+
+  const pins = [];
+  for (const item of Array.isArray(document[PINS]) ? document[PINS] : []) {
+    const pin = { name: item?.名稱, lng: Number(item?.經度), lat: Number(item?.緯度) };
+    const valid = item?.經度 != null && item?.緯度 != null && Math.abs(pin.lat) <= 90;
+    if (valid && Number.isFinite(pin.lng) && Number.isFinite(pin.lat)) pins.push(pin);
+    else problems.push(`地標「${item?.名稱 ?? '未命名'}」沒有正確的緯度與經度`);
+  }
+  return { entries, pins, problems };
 }

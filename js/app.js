@@ -1,7 +1,8 @@
 // 介面：把側欄、搜尋、檔案操作接到地圖與紀錄上。
 
-import { highlightContent, loadHighlights } from './highlights.js';
+import { highlightContent, loadHighlights, pinContent } from './highlights.js';
 import { createMap } from './map.js';
+import { loadPlaces, parseLocation, searchOnline, searchPlaces } from './places.js';
 import { loadRegions } from './regions.js';
 import {
   COLORS, DEFAULT_COLOR, DEFAULT_CUSTOM, createStore, parseColor, toHex,
@@ -20,6 +21,7 @@ const settings = {
   villages: true,
   level: 'town',
   basemap: 'none',
+  pins: true,
   peaks: true,
   freeway: false,
   hsr: true,
@@ -74,6 +76,7 @@ async function start() {
   let selected = null;
   let expanded = null; // 選取的鄉鎮市區夠大時，會展開成可逐里點選
   let villagesShown = false;
+  let openPin = null; // 卡片開著的地標 id
 
   const view = await createMap(regions, {
     onPick(region) {
@@ -85,6 +88,7 @@ async function start() {
         if (settings.level !== 'town') select(region); // 逐里點選時，卡片維持在整區
       }
     },
+    onPickPin: (id) => showPin(id),
     onMoveEnd: syncExpanded,
     onHover(text, point) {
       const tip = $('tooltip');
@@ -135,8 +139,8 @@ async function start() {
     }
     if (selected !== town || !browsing()) return; // 等待期間已改選別處
     const highlight = highlights.get(town.code);
-    view.showHighlight(highlight, highlightContent(town, highlight), {
-      zoomTo: zoom ? town : null,
+    view.showPopup(highlight, highlightContent(town, highlight), {
+      region: zoom ? town : null,
       onClose: () => select(null),
     });
   }
@@ -144,7 +148,8 @@ async function start() {
   // ---- 選取的地區 ----
 
   function select(region) {
-    view.hideHighlight();
+    view.hidePopup();
+    openPin = null;
     selected = region;
     view.select(region);
     syncExpanded();
@@ -195,6 +200,30 @@ async function start() {
     else if (count < total) {
       if (settings.villages && !view.fillsView(town)) view.flyTo(town);
     } else if (again) store.toggle(town, paintColor());
+  }
+
+  // ---- 地標 ----
+
+  function showPin(id, minZoom) {
+    const pin = store.pins.find((p) => p.id === id);
+    if (!pin) return;
+    select(null);
+    openPin = id;
+    const content = pinContent(pin, regions.townAt(pin.lng, pin.lat), {
+      onRename: (name) => store.renamePin(id, name),
+      onRemove: () => {
+        store.removePin(id);
+        toast('已移除地標，按「復原」可還原。');
+      },
+    });
+    view.showPopup(pin, content, { minZoom, marker: false, onClose: () => { openPin = null; } });
+  }
+
+  /** 在選定的地點放上地標並移過去。 */
+  function markPlace({ name, lng, lat }) {
+    if (!settings.pins) document.querySelector('[data-layer="pins"]').click(); // 圖層關著就看不到
+    const pin = store.addPin({ name: name ?? '地標', lng, lat });
+    showPin(pin.id, 14);
   }
 
   // ---- 行政等級 ----
@@ -350,8 +379,10 @@ async function start() {
 
   const input = $('search');
   const list = $('results');
-  let matches = [];
+  let options = []; // 可選取的項目：{ node, run }
   let active = 0;
+  let places = []; // 內建的景點資料，第一次使用搜尋時載入
+  let online = null; // 線上搜尋的結果：{ query, state, places }
 
   function closeResults() {
     list.hidden = true;
@@ -361,73 +392,159 @@ async function start() {
 
   function highlight(index) {
     active = index;
-    [...list.children].forEach((item, i) => item.setAttribute('aria-selected', i === active));
-    list.children[active]?.scrollIntoView({ block: 'nearest' });
+    options.forEach(({ node }, i) => node.setAttribute('aria-selected', i === active));
+    options[active]?.node.scrollIntoView({ block: 'nearest' });
     input.setAttribute('aria-activedescendant', `result-${active}`);
   }
 
+  function addRow(className, ...content) {
+    const row = document.createElement('li');
+    row.className = className;
+    row.append(...content);
+    list.append(row);
+    return row;
+  }
+
+  function addOption(className, name, detail, run) {
+    const label = document.createElement('span');
+    label.textContent = name;
+    const small = document.createElement('small');
+    small.textContent = detail;
+    const node = addRow(className, label, small);
+    node.id = `result-${options.length}`;
+    node.setAttribute('role', 'option');
+    node.addEventListener('click', run);
+    options.push({ node, run });
+    return node;
+  }
+
+  const addPlace = (place) =>
+    addOption('place', place.name, [place.kind, place.area].filter(Boolean).join('　'), () => finish(() => markPlace(place)));
+
   function renderResults() {
-    if (!input.value.trim()) return closeResults();
-    matches = regions.search(input.value, { villages: settings.villages });
-    list.replaceChildren(
-      ...matches.map((region, i) => {
-        const item = document.createElement('li');
-        item.id = `result-${i}`;
-        item.setAttribute('role', 'option');
-        const detail = document.createElement('small');
-        detail.textContent = region.parent
+    const query = input.value.trim();
+    list.replaceChildren();
+    options = [];
+    if (!query) return closeResults();
+
+    const location = parseLocation(query);
+    if (location?.error) {
+      addRow('empty', location.error);
+      addRow('heading', '在 Google 地圖對地點按右鍵，點選最上方的座標即可複製');
+    } else if (location) {
+      addOption('place', location.name ?? '在這裡放地標', `${location.lat}, ${location.lng}`, () =>
+        finish(() => markPlace(location)));
+    } else {
+      for (const region of regions.search(query, { villages: settings.villages, limit: 12 })) {
+        const detail = region.parent
           ? [region.parent.parent?.name, region.parent.name].filter(Boolean).join(' ')
           : '縣市';
-        item.append(region.name, detail);
+        const node = addOption('', region.name, detail, () => choose(region));
         const color =
           region.level === 'village' ? store.villageColor(region.code) : store.status(region).color;
         if (color) {
           const dot = document.createElement('i');
           dot.style.background = toHex(color);
-          item.append(dot);
+          node.append(dot);
         }
-        // 用 pointerdown 的 preventDefault 保住輸入框焦點，選取則等 click，捲動清單才不會誤選
-        item.addEventListener('pointerdown', (event) => event.preventDefault());
-        item.addEventListener('click', () => choose(region));
-        return item;
-      }),
-    );
+      }
+      const found = searchPlaces(places, query);
+      if (found.length) {
+        addRow('heading', '加入地標');
+        found.forEach(addPlace);
+      }
+      renderOnline(query);
+    }
+
     list.hidden = false;
     list.scrollTop = 0;
     input.setAttribute('aria-expanded', 'true');
-    if (matches.length) {
-      highlight(0);
-    } else {
-      const empty = document.createElement('li');
-      empty.className = 'empty';
-      empty.textContent = '找不到符合的地名';
-      list.append(empty);
+    if (options.length) highlight(0);
+  }
+
+  /** 內建資料之外的來源：由使用者點選才連線。 */
+  function renderOnline(query) {
+    if (query.length < 2) {
+      if (!options.length) addRow('empty', '找不到符合的地名');
+      return;
     }
+    const done = online?.query === query && online.state === 'done';
+    addRow('heading', done ? 'OpenStreetMap 的結果' : '找不到想要的地點？');
+    if (online?.query !== query) {
+      addOption('action', '搜尋 OpenStreetMap', '', () => searchMore(query));
+    } else if (online.state === 'loading') {
+      addRow('empty', '正在搜尋 OpenStreetMap…');
+    } else if (online.state === 'failed') {
+      addOption('action', '搜尋失敗，再試一次', '', () => searchMore(query));
+    } else if (online.places.length) {
+      online.first = options.length;
+      online.places.forEach(addPlace);
+    } else {
+      addRow('empty', 'OpenStreetMap 也沒有符合的地點');
+    }
+    addOption('action', '到 Google 地圖找', '複製座標後貼回這裡', () => {
+      const url = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
+      window.open(url, '_blank', 'noopener');
+    });
+  }
+
+  async function searchMore(query) {
+    online = { query, state: 'loading', places: [] };
+    renderResults();
+    try {
+      online = { query, state: 'done', places: await searchOnline(query, regions) };
+    } catch (error) {
+      console.error(error);
+      online = { query, state: 'failed', places: [] };
+    }
+    if (input.value.trim() !== query || list.hidden) return; // 等待期間已改搜尋別的
+    renderResults();
+    if (online.first) highlight(online.first);
+  }
+
+  /** 選定結果：收起清單、離開輸入框後再移動地圖。 */
+  function finish(action) {
+    closeResults();
+    input.blur();
+    action();
   }
 
   function choose(region) {
     input.value = region.name;
-    closeResults();
-    input.blur();
-    setLevel(region.level);
-    if (browsing()) {
-      browse(region, true);
-      return;
-    }
-    select(region);
-    view.flyTo(region);
+    finish(() => {
+      setLevel(region.level);
+      if (browsing()) {
+        browse(region, true);
+        return;
+      }
+      select(region);
+      view.flyTo(region);
+    });
   }
 
+  // 用 preventDefault 保住輸入框焦點，選取則等 click，捲動清單才不會誤選
+  list.addEventListener('pointerdown', (event) => event.preventDefault());
   input.addEventListener('input', renderResults);
-  input.addEventListener('focus', () => { input.select(); renderResults(); });
+  input.addEventListener('focus', () => {
+    input.select();
+    renderResults();
+    loadPlaces(regions).then(
+      (loaded) => {
+        if (places === loaded) return;
+        places = loaded;
+        if (!list.hidden) renderResults();
+      },
+      (error) => console.warn('景點搜尋資料載入失敗', error),
+    );
+  });
   input.addEventListener('blur', closeResults);
   input.addEventListener('keydown', (event) => {
     if (event.isComposing) return; // 注音、拼音選字時的 Enter 不算
     if (event.key === 'Escape') return closeResults();
-    if (list.hidden || !matches.length) return;
-    if (event.key === 'ArrowDown') highlight((active + 1) % matches.length);
-    else if (event.key === 'ArrowUp') highlight((active - 1 + matches.length) % matches.length);
-    else if (event.key === 'Enter') choose(matches[active]);
+    if (list.hidden || !options.length) return;
+    if (event.key === 'ArrowDown') highlight((active + 1) % options.length);
+    else if (event.key === 'ArrowUp') highlight((active - 1 + options.length) % options.length);
+    else if (event.key === 'Enter') options[active].run();
     else return;
     event.preventDefault();
   });
@@ -466,8 +583,8 @@ async function start() {
       toast(error.message, 6000);
       return;
     }
-    const { entries, problems } = result;
-    if (!entries.length) {
+    const { entries, pins, problems } = result;
+    if (!entries.length && !pins.length) {
       toast(problems[0] ?? '檔案裡沒有任何足跡。', 6000);
       return;
     }
@@ -476,6 +593,7 @@ async function start() {
     const parts = [['village', '村里'], ['town', '鄉鎮市區'], ['county', '縣市']]
       .filter(([level]) => amount(level))
       .map(([level, name]) => `${amount(level)} 個${name}`);
+    if (pins.length) parts.push(`${pins.length} 個地標`);
     $('import-summary').textContent = `「${file.name}」裡有 ${parts.join('、')}。`;
     $('import-problems').hidden = !problems.length;
     $('import-problems').open = false;
@@ -488,8 +606,8 @@ async function start() {
     dialog.returnValue = 'cancel';
     dialog.showModal();
     dialog.addEventListener('close', () => {
-      if (dialog.returnValue === 'replace') store.replace(entries);
-      else if (dialog.returnValue === 'merge') store.merge(entries);
+      if (dialog.returnValue === 'replace') store.replace(entries, pins);
+      else if (dialog.returnValue === 'merge') store.merge(entries, pins);
       else return;
       toast('已匯入，按「復原」可還原。');
     }, { once: true });
@@ -511,8 +629,10 @@ async function start() {
     $('village-count').textContent = store.villageCount.toLocaleString();
     $('meter').style.width = `${(towns / regions.towns.length) * 100}%`;
     $('undo').disabled = !store.canUndo;
-    $('clear').disabled = !store.size;
-    $('export').disabled = !store.size;
+    $('clear').disabled = store.isEmpty;
+    $('export').disabled = store.isEmpty;
+    view.setPins(store.pins);
+    if (openPin && !store.pins.some((pin) => pin.id === openPin)) select(null);
     renderCard();
   }
 
