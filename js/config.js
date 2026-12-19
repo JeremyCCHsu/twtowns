@@ -6,7 +6,8 @@
  *   https://docs.google.com/forms/d/e/…/viewform?usp=pp_url&entry.123456=PLACE
  * 設定步驟見 README。留空時改為開啟 GitHub issue。
  */
-export const SUGGEST_FORM = '';
+export const SUGGEST_FORM =
+  'https://docs.google.com/forms/d/e/1FAIpQLScQAqBcUrSlvJCatF1Ga-ylhawHGHvRZfZ5AGcijh0E0tugnA/viewform?usp=pp_url&entry.1946253084=PLACE';
 
 const SUGGEST_ISSUE = 'https://github.com/JeremyCCHsu/twtowns/issues/new';
 

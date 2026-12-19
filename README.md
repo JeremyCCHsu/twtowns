@@ -104,11 +104,11 @@ uv run scripts/build_data.py peaks                      # 首次需下載約 4 G
 
 ## 「告訴我」表單
 
-村里的「告訴我」和「推薦其他地點」按鈕會開啟預填好地點的回報頁。預設開啟本 repo 的 GitHub issue（填寫者需要 GitHub 帳號）。要改用 Google 表單：
+村里的「告訴我」和「推薦其他地點」按鈕會開啟 Google 表單，並預先填好地點。推薦的內容不會自動出現在網站上，需要人工整理。要換成別的表單：
 
 1. 建立表單，第一題用「簡答」問地點，其他題目自訂。
 2. 在表單編輯頁右上角的 ⋮ 選「預先填入作答內容」（Get pre-filled link），在地點那一題填 `PLACE`，其他留空，按「取得連結」並複製。
-3. 把連結貼到 `js/config.js` 的 `SUGGEST_FORM`。
+3. 把連結貼到 `js/config.js` 的 `SUGGEST_FORM`。留空則改為開啟本 repo 的 GitHub issue。
 
 ## 使用的函式庫
 
