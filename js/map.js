@@ -436,6 +436,7 @@ export async function createMap(regions, { onPick, onPickPin, onHover, onMoveEnd
   let expanded = null; // 鄉鎮市區層級中，正在顯示村里的那一區
   let villageProgress = true;
   let basemap = 'none';
+  let pointer = null; // 滑鼠在地圖上的位置
   let openPopup = null; // 目前開啟的景點簡介或地標卡片
 
   function regionAt(point) {
@@ -480,8 +481,14 @@ export async function createMap(regions, { onPick, onPickPin, onHover, onMoveEnd
       for (let r = regions.byCode.get(regionAt(point)); r; r = r.parent) names.unshift(r.name);
       return names.join(' ');
     };
-    map.on('mousemove', (event) => onHover(describe(event.point), event.point));
-    map.on('mouseout', () => onHover(null));
+    map.on('mousemove', (event) => {
+      pointer = event.point;
+      onHover(describe(event.point), event.point);
+    });
+    map.on('mouseout', () => {
+      pointer = null;
+      onHover(null);
+    });
     map.on('movestart', () => onHover(null));
   }
 
@@ -539,6 +546,9 @@ export async function createMap(regions, { onPick, onPickPin, onHover, onMoveEnd
         labelPoints(regions.towns.flatMap((town) => town.children)),
       );
     },
+
+    /** 滑鼠所指的地區。 */
+    hoveredRegion: () => (pointer ? regions.byCode.get(regionAt(pointer)) : undefined),
 
     setPins(pins) {
       map.getSource('pins').setData({

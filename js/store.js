@@ -3,15 +3,17 @@
 import { isVillageCode, townCodeOf } from './regions.js';
 
 export const COLORS = [
-  { id: 'red', name: '磚紅', hex: '#d9513c' },
-  { id: 'amber', name: '琥珀', hex: '#efa92f' },
-  { id: 'green', name: '茶綠', hex: '#5c9c58' },
   { id: 'blue', name: '海藍', hex: '#2f82ba' },
-  { id: 'purple', name: '藤紫', hex: '#8a6cb9' },
+  { id: 'green', name: '茶綠', hex: '#5c9c58' },
+  { id: 'red', name: '磚紅', hex: '#d9513c' },
+  { id: 'yellow', name: '明黃', hex: '#f0c02e' },
 ];
-const HEX = new Map(COLORS.map((c) => [c.id, c.hex]));
-export const DEFAULT_COLOR = 'blue';
-export const DEFAULT_CUSTOM = '#e0719b';
+const HEX = new Map([
+  ...COLORS.map((c) => [c.id, c.hex]),
+  // 早期版本的固定色，已存的紀錄與匯出檔可能還在使用
+  ['amber', '#efa92f'],
+  ['purple', '#8a6cb9'],
+]);
 
 /**
  * 紀錄裡的顏色是上面的 id，或自訂顏色的色碼（#rrggbb）。
@@ -21,7 +23,7 @@ export function parseColor(value) {
   if (typeof value !== 'string') return null;
   const color = value.trim().toLowerCase();
   if (HEX.has(color)) return color;
-  if (color === 'pink') return DEFAULT_CUSTOM; // 早期版本的固定色「莓粉」
+  if (color === 'pink') return '#e0719b'; // 同上，當時改成以色碼記錄
   return /^#?[0-9a-f]{6}$/.test(color) ? `#${color.replace('#', '')}` : null;
 }
 
@@ -177,13 +179,16 @@ export function createStore(regions) {
     villageColor: (code) => visited.get(code) ?? visited.get(townCodeOf(code)),
     status,
 
-    /** color 為 null 時清除。 */
+    /** color 為 null 時清除。回傳是否有改變。 */
     set(region, color) {
       const next = new Map(visited);
       if (region.level === 'village') setVillage(next, region, color);
       else if (region.level === 'town') setTown(next, region, color);
       else assign(next, region.code, color);
-      commit(next);
+      const changed =
+        next.size !== visited.size || [...next].some(([code, value]) => visited.get(code) !== value);
+      if (changed) commit(next);
+      return changed;
     },
     /** 同色再點一次為清除，不同色則改塗新顏色。 */
     toggle(region, color) {

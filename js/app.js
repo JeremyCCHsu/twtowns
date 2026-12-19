@@ -4,9 +4,7 @@ import { highlightContent, loadHighlights, pinContent } from './highlights.js';
 import { createMap } from './map.js';
 import { loadPlaces, parseLocation, searchOnline, searchPlaces } from './places.js';
 import { loadRegions } from './regions.js';
-import {
-  COLORS, DEFAULT_COLOR, DEFAULT_CUSTOM, createStore, parseColor, toHex,
-} from './store.js';
+import { COLORS, createStore, parseColor, toHex } from './store.js';
 import { fromYaml, toYaml } from './yaml-io.js';
 
 const $ = (id) => document.getElementById(id);
@@ -16,8 +14,8 @@ const $ = (id) => document.getElementById(id);
 const SETTINGS_KEY = 'tw368.settings';
 const settings = {
   mode: 'paint',
-  color: DEFAULT_COLOR, // 調色盤的 id，或 'custom'
-  customColor: DEFAULT_CUSTOM,
+  palette: COLORS.map((c) => c.id), // 每一格是預設色的 id 或自訂的色碼
+  slot: 0, // 目前選用的是第幾格
   villages: true,
   level: 'town',
   basemap: 'none',
@@ -30,20 +28,19 @@ const settings = {
 };
 try {
   const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}');
-  if (!('customColor' in saved)) {
-    // 舊版會把當時的預設色（磚紅）一併存下，改用新的預設色；莓粉則變成自訂顏色
-    if (saved.color === 'red') delete saved.color;
-    if (saved.color === 'pink') saved.color = 'custom';
+  if (!saved.palette && (saved.customPicked || saved.color === 'custom') && parseColor(saved.customColor)) {
+    // 舊版只有一格自訂顏色，接在預設色後面
+    saved.palette = [...settings.palette, saved.customColor];
+    if (saved.color === 'custom') saved.slot = settings.palette.length;
   }
   Object.assign(settings, saved);
 } catch { /* 設定損毀時使用預設值 */ }
-if (settings.color !== 'custom' && !COLORS.some((c) => c.id === settings.color)) {
-  settings.color = DEFAULT_COLOR;
-}
-settings.customColor = parseColor(settings.customColor) ?? DEFAULT_CUSTOM;
+settings.palette = (Array.isArray(settings.palette) ? settings.palette : []).map(parseColor).filter(Boolean);
+if (settings.palette.length < COLORS.length) settings.palette = COLORS.map((c) => c.id);
+if (!settings.palette[settings.slot]) settings.slot = 0;
 
 /** 目前用來上色的顏色。 */
-const paintColor = () => (settings.color === 'custom' ? settings.customColor : settings.color);
+const paintColor = () => settings.palette[settings.slot];
 
 const browsing = () => settings.mode === 'browse';
 
@@ -308,40 +305,127 @@ async function start() {
 
   // ---- 顏色 ----
 
-  for (const { id, name, hex } of [
-    ...COLORS,
-    { id: 'custom', name: '自訂顏色（再點一次更換）', hex: settings.customColor },
-  ]) {
-    const label = document.createElement('label');
-    label.className = `swatch ${id}`;
-    label.title = name;
-    label.style.setProperty('--swatch', hex);
-    const input = document.createElement('input');
-    Object.assign(input, { type: 'radio', name: 'color', value: id, checked: id === settings.color });
-    input.setAttribute('aria-label', name);
-    input.addEventListener('change', () => saveSetting('color', id));
-    label.append(input, document.createElement('i'));
-    if (id === 'custom') label.append(customPicker(label, input));
-    $('swatches').append(label);
+  const MAX_COLORS = 12;
+  const HOLD_MS = 450;
+  /** 按加號時依序提供的起始顏色。 */
+  const SUGGESTIONS = ['#8a6cb9', '#e0719b', '#2aa79b', '#e5823a', '#7a5c48', '#5d6b73', '#9bbf3b', '#233f8f'];
+
+  function renderPalette() {
+    $('swatches').replaceChildren(
+      ...settings.palette.map(renderSwatch),
+      ...(settings.palette.length < MAX_COLORS ? [addButton()] : []),
+    );
   }
-  /** 系統選色器。第一次選到自訂顏色，或已選取時再點一次，就會打開。 */
-  function customPicker(label, radio) {
+
+  function selectSlot(index) {
+    saveSetting('slot', index);
+    renderPalette();
+  }
+
+  /** 一格顏色：點選使用；連點兩下（觸控為長按）打開選色器。 */
+  function renderSwatch(color, index) {
+    const name = COLORS.find((c) => c.id === color)?.name ?? toHex(color);
+    const selected = index === settings.slot;
+    const touch = matchMedia('(hover: none)').matches;
+    const label = document.createElement('label');
+    label.className = 'swatch';
+    label.title = `${name}（${touch ? '長按' : '連點兩下'}換色）`;
+    label.style.setProperty('--swatch', toHex(color));
+
+    const radio = document.createElement('input');
+    Object.assign(radio, { type: 'radio', name: 'color', value: index, checked: selected });
+    radio.setAttribute('aria-label', label.title);
+    radio.addEventListener('change', () => {
+      saveSetting('slot', index);
+      // 不重繪整列，否則連點的第二下會落在新元素上
+      for (const button of $('swatches').querySelectorAll('button.remove')) button.remove();
+      if (index >= COLORS.length) label.append(removeButton(index));
+    });
+    radio.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') openPicker();
+    });
+
     const picker = document.createElement('input');
-    Object.assign(picker, { type: 'color', value: settings.customColor, tabIndex: -1 });
-    picker.setAttribute('aria-label', '選擇自訂顏色');
+    Object.assign(picker, { type: 'color', value: toHex(color), tabIndex: -1 });
+    picker.setAttribute('aria-label', `更換顏色 ${name}`);
     picker.addEventListener('input', () => {
-      saveSetting('customColor', picker.value);
+      saveSetting('palette', settings.palette.with(index, picker.value));
       label.style.setProperty('--swatch', picker.value);
     });
     picker.addEventListener('click', (event) => event.stopPropagation());
-    radio.addEventListener('click', () => {
-      // click 早於 change，此時 settings.color 還是點選前的顏色
-      if (settings.color !== 'custom' && settings.customPicked) return;
-      saveSetting('customPicked', true);
+    function openPicker() {
+      radio.click();
       picker.click();
+    }
+
+    label.addEventListener('dblclick', (event) => {
+      event.preventDefault();
+      openPicker();
     });
-    return picker;
+
+    // 長按：瀏覽器只允許在放開手指時打開選色器，所以按夠久先放大提示可以放手
+    let timer;
+    let held = false;
+    const cancel = () => {
+      clearTimeout(timer);
+      held = false;
+      label.classList.remove('held');
+    };
+    label.addEventListener('touchstart', () => {
+      cancel();
+      timer = setTimeout(() => {
+        held = true;
+        label.classList.add('held');
+      }, HOLD_MS);
+    }, { passive: true });
+    label.addEventListener('touchmove', cancel, { passive: true });
+    label.addEventListener('touchcancel', cancel);
+    label.addEventListener('touchend', (event) => {
+      const open = held;
+      cancel();
+      if (!open) return;
+      event.preventDefault(); // 不再觸發一般的點選
+      openPicker();
+    });
+    label.addEventListener('contextmenu', (event) => {
+      if (touch) event.preventDefault();
+    });
+
+    label.append(radio, document.createElement('i'), picker);
+    if (selected && index >= COLORS.length) label.append(removeButton(index));
+    return label;
   }
+
+  /** 後來新增的顏色可以移除；已經塗過的地方不受影響。 */
+  function removeButton(index) {
+    const button = document.createElement('button');
+    Object.assign(button, { type: 'button', className: 'remove', textContent: '×', title: '移除這個顏色' });
+    button.setAttribute('aria-label', '移除這個顏色');
+    button.addEventListener('click', (event) => {
+      event.preventDefault();
+      saveSetting('palette', settings.palette.toSpliced(index, 1));
+      selectSlot(0);
+    });
+    button.addEventListener('dblclick', (event) => event.stopPropagation());
+    return button;
+  }
+
+  function addButton() {
+    const button = document.createElement('button');
+    Object.assign(button, { type: 'button', id: 'add-color', title: '新增顏色' });
+    button.setAttribute('aria-label', '新增顏色');
+    button.append(Object.assign(document.createElement('span'), { textContent: '+' }));
+    button.addEventListener('click', () => {
+      const used = new Set(settings.palette);
+      const color = SUGGESTIONS.find((c) => !used.has(c)) ?? SUGGESTIONS[0];
+      saveSetting('palette', [...settings.palette, color]);
+      selectSlot(settings.palette.length - 1);
+      $('swatches').querySelectorAll('input[type="color"]')[settings.slot].click();
+    });
+    return button;
+  }
+  renderPalette();
+
   $('undo').addEventListener('click', () => store.undo());
 
   // ---- 圖層 ----
@@ -547,6 +631,41 @@ async function start() {
     else if (event.key === 'Enter') options[active].run();
     else return;
     event.preventDefault();
+  });
+
+  // ---- 快捷鍵 ----
+
+  /** 對選取的地區動作；沒有選取時，對滑鼠所指的地區動作。 */
+  function shortcutTarget() {
+    if (openPin) return null; // 開著地標卡片時，避免誤改底下的地區
+    const region = selected ?? view.hoveredRegion();
+    return browsing() && region?.level === 'village' ? region.parent : region;
+  }
+
+  function paintShortcut(color) {
+    const region = shortcutTarget();
+    if (!region) {
+      toast('先點選一個地區，或把滑鼠移到地區上。', 2000);
+      return;
+    }
+    if (store.set(region, color)) toast(`${region.name}已${color ? '上色' : '清除'}`, 1500);
+  }
+
+  const SHORTCUTS = {
+    a: () => paintShortcut(paintColor()),
+    d: () => paintShortcut(null),
+    f: () => input.focus(),
+  };
+
+  document.addEventListener('keydown', (event) => {
+    if (event.ctrlKey || event.metaKey || event.altKey || event.repeat || event.isComposing) return;
+    if (document.querySelector('dialog[open]')) return;
+    if (event.target.matches('input[type="text"], input[type="search"], textarea, select')) return;
+    // 使用注音等輸入法時 key 不是英文字母，改看實體按鍵
+    const key = /^[a-z]$/i.test(event.key) ? event.key.toLowerCase() : event.code.replace('Key', '').toLowerCase();
+    if (!Object.hasOwn(SHORTCUTS, key)) return;
+    event.preventDefault();
+    SHORTCUTS[key]();
   });
 
   // ---- 匯出、匯入、清除 ----
